@@ -5,333 +5,880 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 {% endblock %}
 
+{% macro quantidade(n, singular, plural_form) -%}
+{{ n }} {{ singular if n == 1 else plural_form }}
+{%- endmacro %}
+
+{% macro status_dot(d) %}
+  {% if d.origem == 'matricula' %}
+    {% set estado = 'inativa' %}
+    {% set detalhe = 'Matrícula inativa' %}
+  {% elif d.explicito %}
+    {% set estado = 'liberado' if d.permitido else 'bloqueado' %}
+    {% set detalhe = ('Liberado' if d.permitido else 'Bloqueado') ~ ' por exceção neste nível' %}
+  {% elif d.permitido %}
+    {% set estado = 'liberado' %}
+    {% if d.origem == 'politica' %}
+      {% set detalhe = 'Segue a política do curso: liberado' %}
+    {% elif d.origem == 'curso' %}
+      {% set detalhe = 'Segue o curso' %}
+    {% elif d.origem == 'materia' %}
+      {% set detalhe = 'Segue a matéria' %}
+    {% elif d.origem == 'modulo' %}
+      {% set detalhe = 'Segue o módulo' %}
+    {% else %}
+      {% set detalhe = 'Padrão: liberado' %}
+    {% endif %}
+  {% else %}
+    {% set estado = 'bloqueado' %}
+    {% if d.origem == 'politica' %}
+      {% set detalhe = 'Segue a política do curso: bloqueado' %}
+    {% elif d.origem == 'curso' %}
+      {% set detalhe = 'Segue o curso (bloqueado)' %}
+    {% elif d.origem == 'materia' %}
+      {% set detalhe = 'Segue a matéria (bloqueado)' %}
+    {% elif d.origem == 'modulo' %}
+      {% set detalhe = 'Segue o módulo (bloqueado)' %}
+    {% else %}
+      {% set detalhe = 'Padrão: bloqueado' %}
+    {% endif %}
+  {% endif %}
+  {% set herdado = (not d.explicito and d.origem != 'matricula') %}
+  <span class="lib-dot lib-dot--{{ estado }}{% if herdado %} lib-dot--herdado{% endif %}"
+        title="{{ detalhe }}" aria-label="{{ detalhe }}"></span>
+{% endmacro %}
+
+{% macro checkbox(path, escopo, id, rotulo, grupo=False, decisao=None) %}
+  <label class="lib-check-wrap" title="Selecionar {{ rotulo }}">
+    <input type="checkbox"
+           class="lib-check{% if grupo %} lib-check--grupo{% endif %}"
+           data-path="{{ path }}"
+           data-escopo="{{ escopo }}"
+           data-id="{{ id }}"
+           data-grupo="{{ 1 if grupo else 0 }}"
+           {% if decisao is not none %}
+           data-permitido="{{ 1 if decisao.permitido else 0 }}"
+           data-explicito="{{ 1 if decisao.explicito else 0 }}"
+           data-extra="{{ decisao.extra_tentativas }}"
+           {% endif %}
+           aria-label="Selecionar {{ rotulo }}">
+    <span class="lib-check-box" aria-hidden="true"></span>
+  </label>
+{% endmacro %}
+
+{% macro contagem_modulo(modulo) %}
+  {% set partes = [] %}
+  {% if modulo.conteudos %}
+    {% set _ = partes.append(quantidade(modulo.conteudos|length, 'aula', 'aulas')) %}
+  {% endif %}
+  {% if modulo.provas %}
+    {% set _ = partes.append(quantidade(modulo.provas|length, 'prova', 'provas')) %}
+  {% endif %}
+  {% if modulo.exercicios %}
+    {% set _ = partes.append(quantidade(modulo.exercicios|length, 'exercício', 'exercícios')) %}
+  {% endif %}
+  {% if modulo.atividades %}
+    {% set _ = partes.append(quantidade(modulo.atividades|length, 'atividade', 'atividades')) %}
+  {% endif %}
+  <span class="lib-counts">{{ partes|join(' · ') if partes else 'Sem itens' }}</span>
+{% endmacro %}
+
+{% macro aula_row(item, path) %}
+  {% set c = item.conteudo %}
+  {% set d = item.decisao %}
+  {% set arq = (c.arquivo or '')|lower %}
+  <div class="lib-item-row lib-item-row--aula">
+    {{ checkbox(path, 'conteudo', c.id, c.titulo or 'Aula sem título', false, d) }}
+    <span class="lib-item-icon">
+      <i class="fas fa-{{ 'file-pdf' if '.pdf' in arq else ('video' if c.video else 'file-alt') }}"></i>
+    </span>
+    <span class="lib-item-title">{{ c.titulo or 'Aula sem título' }}</span>
+    <span class="lib-item-meta">Aula</span>
+    {{ status_dot(d) }}
+  </div>
+{% endmacro %}
+
+{% macro avaliacao_row(tipo, dados, path) %}
+  {% set item = dados[tipo] %}
+  {% set d = dados.decisao %}
+  {% set icone = {'prova': 'fa-file-alt', 'exercicio': 'fa-pencil-alt', 'atividade': 'fa-tasks'}.get(tipo, 'fa-file') %}
+  {% set rotulo = {'prova': 'Prova', 'exercicio': 'Exercício', 'atividade': 'Atividade'}.get(tipo, tipo|capitalize) %}
+  <div class="lib-item-row lib-item-row--aval">
+    {{ checkbox(path, tipo, item.id, item.titulo, false, d) }}
+    <span class="lib-item-icon"><i class="fas {{ icone }}"></i></span>
+    <span class="lib-item-title">{{ item.titulo }}</span>
+    <span class="lib-item-meta">
+      {{ rotulo }}
+      {% if tipo in ('prova', 'exercicio') %}
+        · {{ quantidade(item.tentativas or 1, 'tentativa', 'tentativas') }}
+      {% elif tipo == 'atividade' %}
+        · entrega
+      {% endif %}
+    </span>
+    {{ status_dot(d) }}
+  </div>
+{% endmacro %}
+
 {% block content %}
 <div class="lib-wrap">
 
-  {# ── Cabeçalho ── #}
   <div class="lib-page-header">
-    <h1 class="lib-page-title">
-      <i class="fas fa-unlock-alt"></i> Liberações
-      {% if curso_filtrado %}
+    <div>
+      <p class="lib-eyebrow">Gestão acadêmica</p>
+      <h1 class="lib-page-title">
+        <i class="fas fa-unlock-alt"></i> Liberações
+        {% if curso_filtrado %}
         <span class="lib-page-title-sub">— {{ curso_filtrado.nome }}</span>
-      {% endif %}
-    </h1>
+        {% endif %}
+      </h1>
+    </div>
     <a href="/aluno/{{ aluno.id }}" class="btn btn-azul lib-btn-voltar">
-      <i class="fas fa-arrow-left"></i> Voltar para a Ficha
+      <i class="fas fa-arrow-left"></i> Voltar para a ficha
     </a>
   </div>
 
-  {# ── Flashes ── #}
-  {% with messages = get_flashed_messages(with_categories=true) %}
-    {% for cat, msg in messages %}
-      <div class="flash {{ cat }}">
-        <i class="fas fa-info-circle"></i> {{ msg }}
-      </div>
-    {% endfor %}
-  {% endwith %}
-
-  {# ── Banner do aluno ── #}
   <div class="lib-aluno-banner">
-    <div class="lib-avatar">{{ aluno.nome[0]|upper }}</div>
-    <div>
+    <div class="lib-avatar">{{ aluno.nome.strip()[0]|upper }}</div>
+    <div class="lib-aluno-dados">
       <div class="lib-aluno-nome">{{ aluno.nome }}</div>
       <div class="lib-aluno-sub">CPF: {{ aluno.cpf or '—' }} &nbsp;|&nbsp; {{ aluno.email or '—' }}</div>
     </div>
+    <span class="lib-aluno-tag">{{ quantidade(matriculas_disponiveis|length, 'matrícula', 'matrículas') }}</span>
   </div>
 
-  {# ── Sem matrículas ── #}
-  {% if not cursos_data %}
-    <div class="lib-vazio">
-      <i class="fas fa-info-circle"></i>
-      Este aluno não possui matrícula ativa em nenhum curso.
+  {% if matriculas_disponiveis %}
+  <div class="lib-toolbar">
+    <form method="GET" action="/liberacoes/aluno/{{ aluno.id }}" class="lib-curso-form">
+      <label for="curso_id">Curso</label>
+      <select name="curso_id" id="curso_id" onchange="this.form.submit()">
+        <option value="">Todos os cursos ({{ matriculas_disponiveis|length }})</option>
+        {% for md in matriculas_disponiveis %}
+        <option value="{{ md.curso.id }}" {% if curso_id_filtro == md.curso.id %}selected{% endif %}>
+          {{ md.curso.nome }} · {{ md.matricula.status|lower }}
+        </option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit" class="lib-btn lib-btn--primary">Filtrar</button></noscript>
+    </form>
+
+    <div class="lib-busca-wrap">
+      <i class="fas fa-search" aria-hidden="true"></i>
+      <input type="search" id="lib-busca" autocomplete="off"
+             placeholder="Buscar matéria, aula, prova, exercício ou atividade..."
+             aria-label="Buscar conteúdo">
     </div>
+
+    <div class="lib-filtros" role="group" aria-label="Filtrar matérias">
+      <button type="button" class="lib-filtro is-ativo" data-filtro="todos" aria-pressed="true">Todos</button>
+      <button type="button" class="lib-filtro" data-filtro="acesso" aria-pressed="false">Com acesso</button>
+      <button type="button" class="lib-filtro" data-filtro="bloqueados" aria-pressed="false">Bloqueados</button>
+      <button type="button" class="lib-filtro" data-filtro="sem-aulas" aria-pressed="false">Sem aulas</button>
+    </div>
+
+    <div class="lib-arvore-acoes">
+      <button type="button" class="lib-link-btn" onclick="alternarTodasMaterias(true)">Expandir tudo</button>
+      <button type="button" class="lib-link-btn" onclick="alternarTodasMaterias(false)">Recolher tudo</button>
+    </div>
+  </div>
   {% endif %}
 
-  {# ══════════════ CURSOS ══════════════ #}
+  <div class="lib-legenda" role="note">
+    <span><span class="lib-dot lib-dot--liberado"></span> Liberado</span>
+    <span><span class="lib-dot lib-dot--bloqueado"></span> Bloqueado</span>
+    <span><span class="lib-dot lib-dot--padrao"></span> Segue o padrão (aro vazado)</span>
+    <span class="lib-legenda-dica"><i class="fas fa-circle-info"></i> Marque itens e use a barra de ações.</span>
+  </div>
+
+  <details class="lib-ajuda">
+    <summary>Como funcionam as liberações?</summary>
+    <div class="lib-ajuda-conteudo">
+      <p><strong>Matrícula ativa</strong> é pré-requisito para qualquer acesso.</p>
+      <p><strong>Módulo/bloco</strong> libera ou bloqueia as aulas e as avaliações associadas a ele.</p>
+      <p><strong>Padrão</strong> significa que o item segue a regra do nível superior: curso → matéria → módulo → item.</p>
+      <p><strong>Voltar ao padrão</strong> remove as exceções do nível selecionado e, ao selecionar uma matéria ou módulo, também as exceções abaixo dele.</p>
+      <p><strong>Tentativas</strong> só podem ser concedidas para avaliações já acessíveis; o valor é somado ao limite de cada avaliação.</p>
+    </div>
+  </details>
+
+  {% if not cursos_data %}
+  <div class="lib-vazio">
+    <i class="fas fa-info-circle"></i>
+    {% if matriculas_disponiveis %}
+      Nenhuma matrícula encontrada para o curso selecionado.
+    {% else %}
+      Este aluno não possui matrícula em nenhum curso.
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {# Sem curso escolhido, mostra um resumo por curso. A árvore completa
+     aparece assim que o usuário entra em um curso. #}
+  {% if not curso_id_filtro and cursos_data|length > 1 %}
+  <div class="lib-overview">
+    {% for cd in cursos_data %}
+    {% set r = cd.resumo %}
+    {% set pct = ((r.liberados / r.total_recursos) * 100)|round|int if r.total_recursos else 0 %}
+    <article class="lib-overview-card">
+      <div class="lib-overview-head">
+        <div>
+          <p class="lib-eyebrow">Curso</p>
+          <h2 class="lib-overview-nome">{{ cd.curso.nome }}</h2>
+          <p class="lib-curso-sub">Matrícula {{ cd.matricula.status|lower }}</p>
+        </div>
+        <span class="lib-status lib-status--{{ r.status }}">
+          <i class="fas fa-{{ 'lock-open' if r.tem_acesso else 'lock' }}"></i>
+          {{ cd.status_label }}
+        </span>
+      </div>
+      <div class="lib-overview-progress">
+        <div class="lib-resumo-top">
+          <span><strong>{{ r.liberados }}</strong> de {{ r.total_recursos }} recursos liberados</span>
+          <span>{{ pct }}%</span>
+        </div>
+        <div class="lib-bar" role="progressbar" aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100">
+          <div class="lib-bar-fill" style="width:{{ pct }}%"></div>
+        </div>
+      </div>
+      <div class="lib-overview-metricas">
+        <span>{{ quantidade(r.aulas_liberadas, 'aula', 'aulas') }} de {{ r.aulas_total }}</span>
+        <span>{{ quantidade(r.provas_liberadas, 'prova', 'provas') }} de {{ r.provas_total }}</span>
+        <span>{{ quantidade(r.exercicios_liberados, 'exercício', 'exercícios') }} de {{ r.exercicios_total }}</span>
+        <span>{{ quantidade(r.atividades_liberadas, 'atividade', 'atividades') }} de {{ r.atividades_total }}</span>
+      </div>
+      <a href="/liberacoes/aluno/{{ aluno.id }}?curso_id={{ cd.curso.id }}"
+         class="lib-btn lib-btn--primary lib-overview-btn">
+        <i class="fas fa-sliders-h"></i> Gerenciar liberações
+      </a>
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if curso_id_filtro or cursos_data|length <= 1 %}
   {% for cd in cursos_data %}
+  {% set r = cd.resumo %}
+  {% set pct = ((r.liberados / r.total_recursos) * 100)|round|int if r.total_recursos else 0 %}
+  {% set curso_path = 'curso-' ~ cd.curso.id %}
+  <section class="lib-curso" data-curso-id="{{ cd.curso.id }}" id="curso-{{ cd.curso.id }}">
 
-  {# Contagens para barra de progresso #}
-  {% set total_mat = cd.materias|length %}
-  {% set lib_mat   = cd.materias|selectattr('id','in', cd.ids_mat_lib|map(attribute=0)|list)|list|length %}
-
-  {% set total_ex = namespace(v=0) %}
-  {% set lib_ex   = namespace(v=0) %}
-  {% for mat in cd.materias %}
-    {% if cd.exercicios_por_mat.get(mat.id) %}
-      {% for ex in cd.exercicios_por_mat[mat.id] %}
-        {% set total_ex.v = total_ex.v + 1 %}
-        {% if ex.id in cd.ids_ex_lib %}{% set lib_ex.v = lib_ex.v + 1 %}{% endif %}
-      {% endfor %}
-    {% endif %}
-  {% endfor %}
-
-  {% set total_pv = cd.provas|length %}
-  {% set lib_pv   = cd.provas|selectattr('id','in', cd.ids_prova_lib)|list|length %}
-
-  {% set total_atv = cd.atividades|length %}
-  {% set lib_atv   = cd.atividades|selectattr('id','in', cd.ids_atv_lib)|list|length %}
-
-  <div class="curso-card">
-
-    {# ── Cabeçalho do curso ── #}
-    <div class="curso-card-header">
-      <div class="curso-titulo">
-        <i class="fas fa-graduation-cap curso-titulo-icon"></i>
-        {{ cd.curso.nome }}
-        {% if cd.curso_liberado %}
-          <span class="badge-curso ok"><i class="fas fa-unlock"></i> Acesso Liberado</span>
-        {% else %}
-          <span class="badge-curso lock"><i class="fas fa-lock"></i> Acesso Bloqueado</span>
-        {% endif %}
-      </div>
-      <form method="POST" action="/liberacoes/curso/bloquear"
-            onsubmit="return confirm('Bloquear TODO o acesso a este curso?')">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-        <input type="hidden" name="curso_id"   value="{{ cd.curso.id }}">
-        <button type="submit" class="btn-danger">
-          <i class="fas fa-ban"></i> Bloquear Curso
-        </button>
-      </form>
-    </div>
-
-    {# ── Barras de progresso ── #}
-    {% if total_mat > 0 %}
-    <div class="lib-progress">
-      <div class="lib-progress-label">
-        <span><i class="fas fa-book lib-progress-icon"></i>Matérias</span>
-        <span>{{ lib_mat }}/{{ total_mat }} liberadas</span>
-      </div>
-      <div class="lib-progress-bar-bg">
-        <div class="lib-progress-bar-fill {% if lib_mat == 0 %}zero{% endif %}"
-             style="width:{{ ((lib_mat / total_mat) * 100)|round|int }}%"></div>
-      </div>
-    </div>
-    {% endif %}
-    {% if total_pv > 0 %}
-    <div class="lib-progress">
-      <div class="lib-progress-label">
-        <span><i class="fas fa-file-alt lib-progress-icon"></i>Provas</span>
-        <span>{{ lib_pv }}/{{ total_pv }} liberadas</span>
-      </div>
-      <div class="lib-progress-bar-bg">
-        <div class="lib-progress-bar-fill {% if lib_pv == 0 %}zero{% endif %}"
-             style="width:{{ ((lib_pv / total_pv) * 100)|round|int }}%"></div>
-      </div>
-    </div>
-    {% endif %}
-    {% if total_ex.v > 0 %}
-    <div class="lib-progress">
-      <div class="lib-progress-label">
-        <span><i class="fas fa-pencil-alt lib-progress-icon"></i>Exercícios</span>
-        <span>{{ lib_ex.v }}/{{ total_ex.v }} liberados</span>
-      </div>
-      <div class="lib-progress-bar-bg">
-        <div class="lib-progress-bar-fill {% if lib_ex.v == 0 %}zero{% endif %}"
-             style="width:{{ ((lib_ex.v / total_ex.v) * 100)|round|int }}%"></div>
-      </div>
-    </div>
-    {% endif %}
-    {% if total_atv > 0 %}
-    <div class="lib-progress">
-      <div class="lib-progress-label">
-        <span><i class="fas fa-tasks lib-progress-icon"></i>Atividades</span>
-        <span>{{ lib_atv }}/{{ total_atv }} liberadas</span>
-      </div>
-      <div class="lib-progress-bar-bg">
-        <div class="lib-progress-bar-fill {% if lib_atv == 0 %}zero{% endif %}"
-             style="width:{{ ((lib_atv / total_atv) * 100)|round|int }}%"></div>
-      </div>
-    </div>
-    {% endif %}
-
-    {# ════════ MATÉRIAS ════════ #}
-    <div class="secao-bloco">
-      <div class="secao-header">
-        <div class="secao-label"><i class="fas fa-book"></i> Matérias</div>
-        <div class="btn-massa-grupo">
-          <form method="POST" action="/liberacoes/materia/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"  value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"  value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"      value="liberar">
-            <button type="submit" class="btn-massa lib"><i class="fas fa-unlock"></i> Liberar todas</button>
-          </form>
-          <form method="POST" action="/liberacoes/materia/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"  value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"  value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"      value="bloquear">
-            <button type="submit" class="btn-massa blk"><i class="fas fa-lock"></i> Bloquear todas</button>
-          </form>
-        </div>
-      </div>
-
-      {% if cd.materias %}
-        {% for mat in cd.materias %}
-        {% set lib = (mat.id, cd.curso.id) in cd.ids_mat_lib %}
-        <div class="lib-item {{ 'liberado' if lib else 'bloqueado' }}">
-          <div class="lib-item-nome">
-            <i class="fas fa-{{ 'lock-open' if lib else 'lock' }} {{ 'lib-item-icon--lib' if lib else 'lib-item-icon--lock' }}"></i>
-            {{ mat.nome }}
-            <span class="badge-status {{ 'ok' if lib else 'lock' }}">
-              <i class="fas fa-{{ 'check' if lib else 'ban' }}"></i>
-              {{ 'Liberada' if lib else 'Bloqueada' }}
-            </span>
-          </div>
-          <form method="POST" action="/liberacoes/materia">
-            <input type="hidden" name="csrf_token"  value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"    value="{{ aluno.id }}">
-            <input type="hidden" name="materia_id"  value="{{ mat.id }}">
-            <input type="hidden" name="curso_id"    value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"        value="{{ 'bloquear' if lib else 'liberar' }}">
-            <button type="submit" class="btn-lib {{ 'btn-bloquear' if lib else 'btn-liberar' }}">
-              <i class="fas fa-{{ 'lock' if lib else 'lock-open' }}"></i>
-              {{ 'Bloquear' if lib else 'Liberar' }}
-            </button>
-          </form>
-        </div>
-
-        {# Exercícios filhos da matéria #}
-        {% if cd.exercicios_por_mat.get(mat.id) %}
-          {% for ex in cd.exercicios_por_mat[mat.id] %}
-          {% set ex_lib = ex.id in cd.ids_ex_lib %}
-          <div class="ex-item">
-            <div class="ex-item-nome">
-              <i class="fas fa-pencil-alt ex-item-icon"></i>
-              <span class="lib-prova-materia">Exercício</span>
-              {{ ex.titulo }}
-              <span class="badge-status {{ 'ok' if ex_lib else 'lock' }}">
-                <i class="fas fa-{{ 'check' if ex_lib else 'ban' }}"></i>
-                {{ 'Liberado' if ex_lib else 'Bloqueado' }}
-              </span>
-            </div>
-            <form method="POST" action="/liberacoes/exercicio">
-              <input type="hidden" name="csrf_token"    value="{{ csrf_token() }}">
-              <input type="hidden" name="aluno_id"      value="{{ aluno.id }}">
-              <input type="hidden" name="exercicio_id"  value="{{ ex.id }}">
-              <input type="hidden" name="acao"          value="{{ 'bloquear' if ex_lib else 'liberar' }}">
-              <button type="submit" class="btn-lib ex-btn-lib {{ 'btn-bloquear' if ex_lib else 'btn-liberar' }}">
-                <i class="fas fa-{{ 'lock' if ex_lib else 'lock-open' }}"></i>
-                {{ 'Bloquear' if ex_lib else 'Liberar' }}
-              </button>
-            </form>
-          </div>
-          {% endfor %}
-        {% endif %}
-        {% endfor %}
-      {% else %}
-        <div class="lib-vazio"><i class="fas fa-info-circle"></i> Nenhuma matéria cadastrada neste curso.</div>
-      {% endif %}
-    </div>{# /secao matérias #}
-
-    {# ════════ PROVAS ════════ #}
-    <div class="secao-bloco">
-      <div class="secao-header">
-        <div class="secao-label"><i class="fas fa-file-alt"></i> Provas</div>
-        {% if cd.provas %}
-        <div class="btn-massa-grupo">
-          <form method="POST" action="/liberacoes/prova/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"   value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"       value="liberar">
-            <button type="submit" class="btn-massa lib"><i class="fas fa-unlock"></i> Liberar todas</button>
-          </form>
-          <form method="POST" action="/liberacoes/prova/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"   value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"       value="bloquear">
-            <button type="submit" class="btn-massa blk"><i class="fas fa-lock"></i> Bloquear todas</button>
-          </form>
-        </div>
-        {% endif %}
-      </div>
-
-      {% if cd.provas %}
-        {% for pv in cd.provas %}
-        {% set lib = pv.id in cd.ids_prova_lib %}
-        <div class="lib-item {{ 'liberado' if lib else 'bloqueado' }}">
-          <div class="lib-item-nome">
-            <i class="fas fa-{{ 'lock-open' if lib else 'lock' }} {{ 'lib-item-icon--lib' if lib else 'lib-item-icon--lock' }}"></i>
-            {{ pv.titulo }}
-            {% if pv.materia %}
-              <span class="lib-prova-materia">({{ pv.materia.nome }})</span>
+    <div class="lib-curso-head">
+      <div class="lib-curso-head-main">
+        {{ checkbox(curso_path, 'curso', cd.curso.id,
+                    'curso ' ~ cd.curso.nome, true, cd.decisao_curso) }}
+        <div>
+          <p class="lib-eyebrow">Curso</p>
+          <h2 class="lib-curso-nome">{{ cd.curso.nome }}</h2>
+          <p class="lib-curso-sub">
+            Matrícula {{ cd.matricula.status|lower }}
+            &nbsp;·&nbsp; Padrão do curso: {{ 'liberado' if cd.curso.politica_acesso == 'aberta' else 'bloqueado' }}
+            {% if r.ultima_alteracao_em %}
+              &nbsp;·&nbsp; Última alteração em
+              {% set d = r.ultima_alteracao_em|string %}
+              {{ d[8:10] }}/{{ d[5:7] }}/{{ d[0:4] }}
+              {% if d|length >= 16 %} às {{ d[11:16] }}{% endif %}
+              {% if r.ultima_alteracao_por %} por {{ r.ultima_alteracao_por }}{% endif %}
             {% endif %}
-            <span class="badge-status {{ 'ok' if lib else 'lock' }}">
-              <i class="fas fa-{{ 'check' if lib else 'ban' }}"></i>
-              {{ 'Liberada' if lib else 'Bloqueada' }}
-            </span>
-          </div>
-          <form method="POST" action="/liberacoes/prova">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-            <input type="hidden" name="prova_id"   value="{{ pv.id }}">
-            <input type="hidden" name="acao"       value="{{ 'bloquear' if lib else 'liberar' }}">
-            <button type="submit" class="btn-lib {{ 'btn-bloquear' if lib else 'btn-liberar' }}">
-              <i class="fas fa-{{ 'lock' if lib else 'lock-open' }}"></i>
-              {{ 'Bloquear' if lib else 'Liberar' }}
-            </button>
-          </form>
-        </div>
-        {% endfor %}
-      {% else %}
-        <div class="lib-vazio"><i class="fas fa-info-circle"></i> Nenhuma prova cadastrada neste curso.</div>
-      {% endif %}
-    </div>{# /secao provas #}
-
-    {# ════════ ATIVIDADES ════════ #}
-    {% if cd.atividades %}
-    <div class="secao-bloco">
-      <div class="secao-header">
-        <div class="secao-label"><i class="fas fa-tasks"></i> Atividades</div>
-        <div class="btn-massa-grupo">
-          <form method="POST" action="/liberacoes/atividade/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"   value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"       value="liberar">
-            <button type="submit" class="btn-massa lib"><i class="fas fa-unlock"></i> Liberar todas</button>
-          </form>
-          <form method="POST" action="/liberacoes/atividade/todas">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aluno_id"   value="{{ aluno.id }}">
-            <input type="hidden" name="curso_id"   value="{{ cd.curso.id }}">
-            <input type="hidden" name="acao"       value="bloquear">
-            <button type="submit" class="btn-massa blk"><i class="fas fa-lock"></i> Bloquear todas</button>
-          </form>
+          </p>
         </div>
       </div>
+      <div class="lib-curso-status">
+        {{ status_dot(cd.decisao_curso) }}
+        <span class="lib-status lib-status--{{ r.status }}">
+          <i class="fas fa-{{ 'lock-open' if r.tem_acesso else 'lock' }}"></i>
+          {{ cd.status_label }}
+        </span>
+      </div>
+    </div>
 
-      {% for atv in cd.atividades %}
-      {% set atv_lib = atv.id in cd.ids_atv_lib %}
-      <div class="lib-item {{ 'liberado' if atv_lib else 'bloqueado' }}">
-        <div class="lib-item-nome">
-          <i class="fas fa-{{ 'lock-open' if atv_lib else 'lock' }} {{ 'lib-item-icon--lib' if atv_lib else 'lib-item-icon--lock' }}"></i>
-          {{ atv.titulo }}
-          <span class="badge-status {{ 'ok' if atv_lib else 'lock' }}">
-            <i class="fas fa-{{ 'check' if atv_lib else 'ban' }}"></i>
-            {{ 'Liberada' if atv_lib else 'Bloqueada' }}
-          </span>
+    {% if not cd.acesso.ativo %}
+    <div class="lib-alerta lib-alerta--danger">
+      <i class="fas fa-user-slash"></i>
+      <span>
+        <strong>Sem acesso efetivo.</strong>
+        {{ cd.acesso.motivo or 'A matrícula não está ativa.' }}
+        Liberações explícitas continuam registradas, mas não valem enquanto a matrícula estiver inativa.
+      </span>
+    </div>
+    {% endif %}
+
+    <div class="lib-resumo">
+      <div class="lib-resumo-progresso">
+        <div class="lib-resumo-top">
+          <span><strong>{{ r.liberados }}</strong> de {{ r.total_recursos }} recursos liberados</span>
+          <span>{{ pct }}%</span>
         </div>
-        <form method="POST" action="/liberacoes/atividade">
-          <input type="hidden" name="csrf_token"    value="{{ csrf_token() }}">
-          <input type="hidden" name="aluno_id"      value="{{ aluno.id }}">
-          <input type="hidden" name="atividade_id"  value="{{ atv.id }}">
-          <input type="hidden" name="acao"          value="{{ 'bloquear' if atv_lib else 'liberar' }}">
-          <button type="submit" class="btn-lib {{ 'btn-bloquear' if atv_lib else 'btn-liberar' }}">
-            <i class="fas fa-{{ 'lock' if atv_lib else 'lock-open' }}"></i>
-            {{ 'Bloquear' if atv_lib else 'Liberar' }}
+        <div class="lib-bar" role="progressbar" aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100">
+          <div class="lib-bar-fill" style="width:{{ pct }}%"></div>
+        </div>
+      </div>
+      <div class="lib-metricas">
+        <div class="lib-metrica">
+          <span>Matérias</span>
+          <strong>{{ r.materias_liberadas }}/{{ r.materias_total }}</strong>
+        </div>
+        <div class="lib-metrica">
+          <span>Aulas</span>
+          <strong>{{ r.aulas_liberadas }}/{{ r.aulas_total }}</strong>
+        </div>
+        <div class="lib-metrica">
+          <span>Provas</span>
+          <strong>{{ r.provas_liberadas }}/{{ r.provas_total }}</strong>
+        </div>
+        <div class="lib-metrica">
+          <span>Exercícios</span>
+          <strong>{{ r.exercicios_liberados }}/{{ r.exercicios_total }}</strong>
+        </div>
+        <div class="lib-metrica">
+          <span>Atividades</span>
+          <strong>{{ r.atividades_liberadas }}/{{ r.atividades_total }}</strong>
+        </div>
+      </div>
+    </div>
+
+    {% if r.materias_total and r.materias_com_conteudo < r.materias_total %}
+    <div class="lib-alerta">
+      <i class="fas fa-exclamation-triangle"></i>
+      <span>
+        <strong>{{ quantidade(r.materias_total - r.materias_com_conteudo, 'matéria', 'matérias') }}</strong>
+        sem aulas cadastradas. O aluno verá “conteúdo em preparação” se elas forem liberadas.
+      </span>
+    </div>
+    {% endif %}
+
+    <details class="lib-acoes-curso">
+      <summary>Ações do curso</summary>
+      <div class="lib-acoes-curso-grid">
+        <form method="POST" action="/liberacoes/lote"
+              onsubmit="return confirm('Liberar TODOS os recursos deste curso para este aluno?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="aluno_id" value="{{ aluno.id }}">
+          <input type="hidden" name="curso_id" value="{{ cd.curso.id }}">
+          <input type="hidden" name="alvo" value="curso">
+          <input type="hidden" name="acao" value="liberar">
+          <button type="submit" class="lib-btn lib-btn--primary">
+            <i class="fas fa-unlock"></i> Liberar curso inteiro
+          </button>
+        </form>
+        <form method="POST" action="/liberacoes/lote"
+              onsubmit="return confirm('Bloquear TODO o acesso deste curso?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="aluno_id" value="{{ aluno.id }}">
+          <input type="hidden" name="curso_id" value="{{ cd.curso.id }}">
+          <input type="hidden" name="alvo" value="curso">
+          <input type="hidden" name="acao" value="bloquear">
+          <button type="submit" class="lib-btn lib-btn--danger">
+            <i class="fas fa-ban"></i> Bloquear tudo
+          </button>
+        </form>
+        <form method="POST" action="/liberacoes/lote"
+              onsubmit="return confirm('Remover todos os ajustes deste curso e voltar ao padrão?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="aluno_id" value="{{ aluno.id }}">
+          <input type="hidden" name="curso_id" value="{{ cd.curso.id }}">
+          <input type="hidden" name="alvo" value="curso">
+          <input type="hidden" name="acao" value="herdar">
+          <button type="submit" class="lib-btn lib-btn--ghost">
+            <i class="fas fa-eraser"></i> Voltar tudo ao padrão
           </button>
         </form>
       </div>
+    </details>
+
+    <div class="lib-arvore">
+      {% for md in cd.materias_data %}
+      {% set materia_path = curso_path ~ '/materia-' ~ md.materia.id %}
+      <article class="lib-materia lib-filtravel is-collapsed"
+               data-search="{{ md.busca }}"
+               data-status="{{ md.status_filtro }}"
+               data-conteudo="{{ 'sem' if md.sem_conteudo else 'com' }}">
+        <div class="lib-row lib-row--materia">
+          {{ checkbox(materia_path, 'materia', md.materia.id,
+                      md.materia.nome, true, md.decisao) }}
+          <button type="button" class="lib-expand" onclick="alternarMateria(this)"
+                  aria-expanded="false" aria-controls="materia-{{ cd.curso.id }}-{{ md.materia.id }}">
+            <i class="fas fa-chevron-right" aria-hidden="true"></i>
+            <span class="sr-only">Abrir {{ md.materia.nome }}</span>
+          </button>
+          <div class="lib-row-main">
+            <span class="lib-row-title">{{ md.materia.nome }}</span>
+            <span class="lib-counts">
+              {{ quantidade(md.total_aulas, 'aula', 'aulas') }}
+              {% if md.total_provas %} · {{ quantidade(md.total_provas, 'prova', 'provas') }}{% endif %}
+              {% if md.total_exercicios %} · {{ quantidade(md.total_exercicios, 'exercício', 'exercícios') }}{% endif %}
+              {% if md.total_atividades %} · {{ quantidade(md.total_atividades, 'atividade', 'atividades') }}{% endif %}
+              {% if md.sem_conteudo %} · Sem conteúdo{% endif %}
+            </span>
+          </div>
+          {{ status_dot(md.decisao) }}
+        </div>
+
+        <div class="lib-materia-body" id="materia-{{ cd.curso.id }}-{{ md.materia.id }}">
+          {% if md.sem_conteudo %}
+          <p class="lib-aviso-conteudo">
+            <i class="fas fa-exclamation-circle"></i>
+            Esta matéria ainda não possui aulas cadastradas. Libere-a apenas quando o conteúdo estiver pronto.
+          </p>
+          {% endif %}
+
+          {% for modulo in md.modulos %}
+          {% set modulo_path = materia_path ~ ('/modulo-' ~ modulo.modulo.id if modulo.modulo else '/sem-modulo') %}
+          <div class="lib-modulo{% if not modulo.modulo %} lib-modulo--virtual{% endif %}{% if not modulo.total_itens %} lib-modulo--vazio{% endif %}">
+            <div class="lib-row lib-row--modulo">
+              {% if modulo.modulo %}
+                {{ checkbox(modulo_path, 'modulo', modulo.modulo.id,
+                            modulo.nome, true, modulo.decisao) }}
+              {% else %}
+                <span class="lib-check-spacer" aria-hidden="true"></span>
+              {% endif %}
+              {% if modulo.modulo %}
+              <button type="button" class="lib-expand" onclick="alternarModulo(this)"
+                      aria-expanded="true">
+                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                <span class="sr-only">Abrir {{ modulo.nome }}</span>
+              </button>
+              {% else %}
+              <span class="lib-expand lib-expand--static" aria-hidden="true">
+                <i class="fas fa-folder-open"></i>
+              </span>
+              {% endif %}
+              <div class="lib-row-main">
+                <span class="lib-row-title">{{ modulo.nome }}</span>
+                {{ contagem_modulo(modulo) }}
+              </div>
+              {{ status_dot(modulo.decisao) }}
+            </div>
+
+            <div class="lib-modulo-body">
+              {% for item in modulo.conteudos %}
+                {{ aula_row(item, modulo_path ~ '/conteudo-' ~ item.conteudo.id) }}
+              {% endfor %}
+              {% for dados in modulo.provas %}
+                {{ avaliacao_row('prova', dados, modulo_path ~ '/prova-' ~ dados.prova.id) }}
+              {% endfor %}
+              {% for dados in modulo.exercicios %}
+                {{ avaliacao_row('exercicio', dados, modulo_path ~ '/exercicio-' ~ dados.exercicio.id) }}
+              {% endfor %}
+              {% for dados in modulo.atividades %}
+                {{ avaliacao_row('atividade', dados, modulo_path ~ '/atividade-' ~ dados.atividade.id) }}
+              {% endfor %}
+              {% if not modulo.total_itens %}
+              <p class="lib-modulo-vazio">Nenhum item neste módulo.</p>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+
+          {% if md.provas or md.exercicios or md.atividades %}
+          <div class="lib-sem-modulo">
+            <div class="lib-subhead">
+              <i class="fas fa-folder-open"></i> Avaliações sem módulo
+            </div>
+            {% for dados in md.provas %}
+              {{ avaliacao_row('prova', dados, materia_path ~ '/prova-' ~ dados.prova.id) }}
+            {% endfor %}
+            {% for dados in md.exercicios %}
+              {{ avaliacao_row('exercicio', dados, materia_path ~ '/exercicio-' ~ dados.exercicio.id) }}
+            {% endfor %}
+            {% for dados in md.atividades %}
+              {{ avaliacao_row('atividade', dados, materia_path ~ '/atividade-' ~ dados.atividade.id) }}
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </article>
       {% endfor %}
-    </div>{# /secao atividades #}
-    {% endif %}
 
-  </div>{# /curso-card #}
+      {% if cd.provas_curso or cd.atividades_curso %}
+      <div class="lib-grupo-curso lib-filtravel"
+           data-search="{{ cd.busca_curso }}" data-status="{{ cd.curso_status_filtro }}" data-conteudo="com">
+        <div class="lib-subhead">
+          <i class="fas fa-folder-open"></i> Itens gerais do curso
+        </div>
+        {% for dados in cd.provas_curso %}
+          {{ avaliacao_row('prova', dados, curso_path ~ '/prova-' ~ dados.prova.id) }}
+        {% endfor %}
+        {% for dados in cd.atividades_curso %}
+          {{ avaliacao_row('atividade', dados, curso_path ~ '/atividade-' ~ dados.atividade.id) }}
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="lib-vazio-filtro" hidden>
+        <i class="fas fa-filter"></i> Nenhuma matéria corresponde aos filtros.
+      </div>
+    </div>
+
+    <div class="lib-bulk-bar" data-bulk-bar hidden>
+      <div class="lib-bulk-info">
+        <strong data-bulk-count>0 itens selecionados</strong>
+        <span data-bulk-summary></span>
+      </div>
+      <div class="lib-bulk-actions">
+        <button type="button" class="lib-btn lib-btn--primary" data-bulk-acao="liberar">
+          <i class="fas fa-unlock"></i> Liberar
+        </button>
+        <button type="button" class="lib-btn lib-btn--danger" data-bulk-acao="bloquear">
+          <i class="fas fa-ban"></i> Bloquear
+        </button>
+        <button type="button" class="lib-btn lib-btn--ghost" data-bulk-acao="herdar">
+          <i class="fas fa-rotate-left"></i> Voltar ao padrão
+        </button>
+        <button type="button" class="lib-btn lib-btn--secondary" data-bulk-tentativas disabled>
+          <i class="fas fa-repeat"></i> Tentativas
+        </button>
+        <button type="button" class="lib-link-btn" data-bulk-limpar>Limpar</button>
+      </div>
+      <form method="POST" action="/liberacoes/lote" class="lib-bulk-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="aluno_id" value="{{ aluno.id }}">
+        <input type="hidden" name="curso_id" value="{{ cd.curso.id }}">
+        <input type="hidden" name="alvo" value="lote">
+        <input type="hidden" name="acao" value="">
+        <input type="hidden" name="alteracoes" value="">
+      </form>
+    </div>
+  </section>
   {% endfor %}
+  {% endif %}
 
-</div>{# /lib-wrap #}
+</div>
+
+<div class="lib-modal" id="lib-modal-tentativas" hidden>
+  <div class="lib-modal-card" role="dialog" aria-modal="true" aria-labelledby="lib-modal-title">
+    <div class="lib-modal-head">
+      <div>
+        <p class="lib-eyebrow">Avaliações selecionadas</p>
+        <h2 id="lib-modal-title">Tentativas extras</h2>
+      </div>
+      <button type="button" class="lib-modal-close" data-modal-close aria-label="Fechar">&times;</button>
+    </div>
+    <div class="lib-modal-body">
+      <p class="lib-modal-hint">
+        O valor é somado ao limite de cada avaliação. As avaliações abaixo já estão acessíveis.
+      </p>
+      <ul class="lib-modal-list" data-modal-list></ul>
+      <div class="lib-stepper" role="group" aria-label="Tentativas extras">
+        <button type="button" data-step="-1" aria-label="Diminuir">−</button>
+        <input type="number" id="lib-extra-input" min="0" max="99" value="0" inputmode="numeric"
+               aria-label="Tentativas extras">
+        <button type="button" data-step="1" aria-label="Aumentar">+</button>
+      </div>
+      <p class="lib-modal-small">0 mantém o limite atual. Máximo de 99 tentativas extras.</p>
+    </div>
+    <form method="POST" action="/liberacoes/lote" class="lib-modal-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="aluno_id" value="{{ aluno.id }}">
+      <input type="hidden" name="curso_id" value="">
+      <input type="hidden" name="alvo" value="tentativas">
+      <input type="hidden" name="alteracoes" value="">
+      <div class="lib-modal-actions">
+        <button type="button" class="lib-btn lib-btn--ghost" data-modal-close>Cancelar</button>
+        <button type="submit" class="lib-btn lib-btn--primary">
+          <i class="fas fa-check"></i> Aplicar tentativas
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function alternarMateria(btn) {
+  var card = btn.closest('.lib-materia');
+  if (!card) return;
+  card.classList.toggle('is-collapsed');
+  btn.setAttribute('aria-expanded', card.classList.contains('is-collapsed') ? 'false' : 'true');
+}
+
+function alternarModulo(btn) {
+  var modulo = btn.closest('.lib-modulo');
+  if (!modulo) return;
+  modulo.classList.toggle('is-collapsed');
+  btn.setAttribute('aria-expanded', modulo.classList.contains('is-collapsed') ? 'false' : 'true');
+}
+
+function alternarTodasMaterias(expandir) {
+  document.querySelectorAll('.lib-materia').forEach(function (card) {
+    card.classList.toggle('is-collapsed', !expandir);
+    var btn = card.querySelector('.lib-row--materia .lib-expand');
+    if (btn) btn.setAttribute('aria-expanded', expandir ? 'true' : 'false');
+  });
+  document.querySelectorAll('.lib-modulo').forEach(function (modulo) {
+    modulo.classList.toggle('is-collapsed', !expandir);
+    var btn = modulo.querySelector('.lib-row--modulo .lib-expand');
+    if (btn && btn.tagName === 'BUTTON') btn.setAttribute('aria-expanded', expandir ? 'true' : 'false');
+  });
+}
+
+(function () {
+  var modal = document.getElementById('lib-modal-tentativas');
+  var modalList = modal ? modal.querySelector('[data-modal-list]') : null;
+  var modalForm = modal ? modal.querySelector('.lib-modal-form') : null;
+  var extraInput = document.getElementById('lib-extra-input');
+  var modalItems = [];
+
+  function depth(path) {
+    return (path || '').split('/').length;
+  }
+
+  function plural(n, singular, plural) {
+    return n + ' ' + (n === 1 ? singular : plural);
+  }
+
+  function selectedCounts(root) {
+    var counts = { conteudo: 0, prova: 0, exercicio: 0, atividade: 0 };
+    root.querySelectorAll('.lib-check:checked').forEach(function (cb) {
+      var escopo = cb.dataset.escopo;
+      if (Object.prototype.hasOwnProperty.call(counts, escopo)) counts[escopo] += 1;
+    });
+    return counts;
+  }
+
+  function summaryText(counts) {
+    var partes = [];
+    if (counts.conteudo) partes.push(plural(counts.conteudo, 'aula', 'aulas'));
+    if (counts.prova) partes.push(plural(counts.prova, 'prova', 'provas'));
+    if (counts.exercicio) partes.push(plural(counts.exercicio, 'exercício', 'exercícios'));
+    if (counts.atividade) partes.push(plural(counts.atividade, 'atividade', 'atividades'));
+    return partes.join(' · ');
+  }
+
+  function updateGroupStates(root) {
+    var groups = Array.prototype.slice.call(root.querySelectorAll('.lib-check--grupo'));
+    groups.sort(function (a, b) { return depth(b.dataset.path) - depth(a.dataset.path); });
+    groups.forEach(function (cb) {
+      var container = cb.closest('.lib-materia, .lib-modulo, .lib-curso');
+      if (!container) return;
+      var boxes = Array.prototype.slice.call(container.querySelectorAll('.lib-check'))
+        .filter(function (item) { return item !== cb; });
+      var marcados = boxes.filter(function (item) { return item.checked; }).length;
+      cb.checked = boxes.length > 0 && marcados === boxes.length;
+      cb.indeterminate = marcados > 0 && marcados < boxes.length;
+    });
+  }
+
+  function updateBar(root) {
+    var bar = root.querySelector('[data-bulk-bar]');
+    if (!bar) return;
+    var checked = root.querySelectorAll('.lib-check:checked');
+    var counts = selectedCounts(root);
+    var total = counts.conteudo + counts.prova + counts.exercicio + counts.atividade;
+    bar.hidden = checked.length === 0;
+    bar.querySelector('[data-bulk-count]').textContent = plural(total, 'item selecionado', 'itens selecionados');
+    bar.querySelector('[data-bulk-summary]').textContent = summaryText(counts);
+
+    var tentativas = bar.querySelector('[data-bulk-tentativas]');
+    var avaliaveis = selectedAssessments(root);
+    tentativas.disabled = avaliaveis.length === 0;
+    tentativas.title = avaliaveis.length
+      ? 'Conceder tentativas extras às avaliações selecionadas'
+      : 'Selecione ao menos uma avaliação já acessível';
+  }
+
+  function selectedAssessments(root) {
+    var itens = [];
+    root.querySelectorAll('.lib-check:checked').forEach(function (cb) {
+      var escopo = cb.dataset.escopo;
+      if (escopo !== 'prova' && escopo !== 'exercicio' && escopo !== 'atividade') return;
+      if (cb.dataset.permitido !== '1') return;
+      itens.push({
+        escopo: escopo,
+        id: parseInt(cb.dataset.id, 10),
+        rotulo: cb.getAttribute('aria-label') || ('Item ' + cb.dataset.id),
+        extra: parseInt(cb.dataset.extra || '0', 10) || 0
+      });
+    });
+    return itens;
+  }
+
+  function normalizar(root) {
+    var marcados = Array.prototype.slice.call(root.querySelectorAll('.lib-check:checked'));
+    marcados.sort(function (a, b) { return depth(a.dataset.path) - depth(b.dataset.path); });
+    var mantidos = [];
+    marcados.forEach(function (cb) {
+      var coberto = mantidos.some(function (pai) {
+        return cb.dataset.path.indexOf(pai.dataset.path + '/') === 0;
+      });
+      if (!coberto) mantidos.push(cb);
+    });
+    return mantidos;
+  }
+
+  function alteracoes(root, acao) {
+    return normalizar(root).map(function (cb) {
+      var item = {
+        escopo: cb.dataset.escopo,
+        id: parseInt(cb.dataset.id, 10),
+        acao: acao
+      };
+      if (cb.dataset.grupo === '1' && ['curso', 'materia', 'modulo'].indexOf(cb.dataset.escopo) !== -1) {
+        item.recursivo = true;
+      }
+      return item;
+    });
+  }
+
+  function enviar(root, acao) {
+    var itens = alteracoes(root, acao);
+    if (!itens.length) return;
+    if (acao === 'bloquear') {
+      if (!window.confirm('Bloquear os itens selecionados? Exceções dentro de matérias ou módulos também serão bloqueadas.')) return;
+    }
+    if (acao === 'herdar') {
+      if (!window.confirm('Voltar os itens selecionados ao padrão? As exceções abaixo de matérias ou módulos também serão removidas.')) return;
+    }
+    var form = root.querySelector('.lib-bulk-form');
+    form.querySelector('input[name="acao"]').value = acao;
+    form.querySelector('input[name="alteracoes"]').value = JSON.stringify(itens);
+    form.submit();
+  }
+
+  function abrirModal(root) {
+    if (!modal) return;
+    modalItems = selectedAssessments(root);
+    if (!modalItems.length) return;
+    modalForm.querySelector('input[name="curso_id"]').value = root.dataset.cursoId;
+    extraInput.value = 0;
+    modalList.innerHTML = '';
+    var tipos = { prova: 'Prova', exercicio: 'Exercício', atividade: 'Atividade' };
+    modalItems.forEach(function (item) {
+      var li = document.createElement('li');
+      li.innerHTML = '<strong></strong><small></small>';
+      var titulo = item.rotulo.replace(/^Selecionar\s+/, '');
+      li.querySelector('strong').textContent =
+        (tipos[item.escopo] || 'Avaliação') + ' — ' + titulo;
+      li.querySelector('small').textContent = item.extra
+        ? item.extra + ' extra(s) atualmente'
+        : 'sem tentativas extras';
+      modalList.appendChild(li);
+    });
+    modal.hidden = false;
+    extraInput.focus();
+  }
+
+  function fecharModal() {
+    if (modal) modal.hidden = true;
+  }
+
+  function iniciarCurso(root) {
+    root.addEventListener('change', function (event) {
+      var cb = event.target.closest('.lib-check');
+      if (!cb) return;
+      if (cb.dataset.grupo === '1') {
+        var container = cb.closest('.lib-materia, .lib-modulo, .lib-curso');
+        if (container) {
+          container.querySelectorAll('.lib-check').forEach(function (filho) {
+            if (filho !== cb) filho.checked = cb.checked;
+          });
+        }
+      }
+      updateGroupStates(root);
+      updateBar(root);
+    });
+
+    root.querySelectorAll('[data-bulk-acao]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        enviar(root, btn.dataset.bulkAcao);
+      });
+    });
+
+    var limpar = root.querySelector('[data-bulk-limpar]');
+    if (limpar) {
+      limpar.addEventListener('click', function () {
+        root.querySelectorAll('.lib-check').forEach(function (cb) {
+          cb.checked = false;
+          cb.indeterminate = false;
+        });
+        updateBar(root);
+      });
+    }
+
+    var tentativas = root.querySelector('[data-bulk-tentativas]');
+    if (tentativas) {
+      tentativas.addEventListener('click', function () { abrirModal(root); });
+    }
+
+    updateGroupStates(root);
+    updateBar(root);
+  }
+
+  document.querySelectorAll('.lib-curso').forEach(iniciarCurso);
+
+  if (modal) {
+    modal.querySelectorAll('[data-modal-close]').forEach(function (btn) {
+      btn.addEventListener('click', fecharModal);
+    });
+    modal.addEventListener('click', function (event) {
+      if (event.target === modal) fecharModal();
+    });
+    modal.querySelectorAll('[data-step]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var valor = parseInt(extraInput.value || '0', 10) + parseInt(btn.dataset.step, 10);
+        extraInput.value = Math.max(0, Math.min(99, valor));
+      });
+    });
+    modalForm.addEventListener('submit', function (event) {
+      if (!modalItems.length) {
+        event.preventDefault();
+        return;
+      }
+      var extras = Math.max(0, Math.min(99, parseInt(extraInput.value || '0', 10) || 0));
+      var itens = modalItems.map(function (item) {
+        return {
+          escopo: item.escopo,
+          id: item.id,
+          acao: 'liberar',
+          extra_tentativas: extras
+        };
+      });
+      modalForm.querySelector('input[name="alteracoes"]').value = JSON.stringify(itens);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !modal.hidden) fecharModal();
+    });
+  }
+
+  var busca = document.getElementById('lib-busca');
+  var botoes = Array.prototype.slice.call(document.querySelectorAll('.lib-filtro'));
+  var filtroAtual = 'todos';
+
+  function aplicarFiltros() {
+    var termo = ((busca && busca.value) || '').trim().toLowerCase();
+
+    document.querySelectorAll('.lib-filtravel').forEach(function (el) {
+      var status = el.dataset.status || '';
+      var conteudo = el.dataset.conteudo || 'com';
+      var okTermo = !termo || (el.dataset.search || '').indexOf(termo) !== -1;
+      var okFiltro =
+        filtroAtual === 'todos' ||
+        (filtroAtual === 'acesso' && (status === 'liberada' || status === 'parcial')) ||
+        (filtroAtual === 'bloqueados' && status === 'bloqueada') ||
+        (filtroAtual === 'sem-aulas' && conteudo === 'sem');
+      el.hidden = !(okTermo && okFiltro);
+    });
+
+    document.querySelectorAll('.lib-curso').forEach(function (curso) {
+      var visiveis = curso.querySelectorAll('.lib-filtravel:not([hidden])').length;
+      var vazio = curso.querySelector('.lib-vazio-filtro');
+      if (vazio) vazio.hidden = visiveis !== 0;
+    });
+  }
+
+  if (busca) busca.addEventListener('input', aplicarFiltros);
+
+  botoes.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      botoes.forEach(function (b) {
+        b.classList.remove('is-ativo');
+        b.setAttribute('aria-pressed', 'false');
+      });
+      btn.classList.add('is-ativo');
+      btn.setAttribute('aria-pressed', 'true');
+      filtroAtual = btn.dataset.filtro;
+      aplicarFiltros();
+    });
+  });
+})();
+</script>
 {% endblock %}

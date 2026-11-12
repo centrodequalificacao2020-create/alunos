@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}Sistema Escolar{% endblock %} &mdash; CQP</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=29">
     {% block styles %}{% endblock %}
 </head>
-<body class="{% if request.path.startswith('/aluno') %}tema-aluno{% endif %}">
+<body class="{% if request.blueprint in ('portal_aluno', 'provas_aluno') %}tema-aluno{% endif %}">
 
 <header id="site-header">
     <!-- título fixo à esquerda -->

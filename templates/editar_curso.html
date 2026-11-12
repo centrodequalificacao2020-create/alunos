@@ -38,6 +38,17 @@ window.addEventListener('DOMContentLoaded', calcularTotal);
                 </select>
             </div>
             <div class="campo">
+                <label for="politica_acesso">Política de acesso</label>
+                <select id="politica_acesso" name="politica_acesso">
+                    <option value="manual" {% if curso.politica_acesso != 'aberta' %}selected{% endif %}>
+                        Manual (conteúdo bloqueado até liberar)
+                    </option>
+                    <option value="aberta" {% if curso.politica_acesso == 'aberta' %}selected{% endif %}>
+                        Aberta (libera tudo para matrícula ativa)
+                    </option>
+                </select>
+            </div>
+            <div class="campo">
                 <label for="valor_mensal">Valor Mensal (R$)</label>
                 <input type="number" id="valor_mensal" name="valor_mensal"
                        step="0.01" min="0" value="{{ curso.valor_mensal or 0 }}"

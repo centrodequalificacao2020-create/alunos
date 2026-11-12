@@ -56,6 +56,31 @@
 }
 .accordion-grupo.aberto .accordion-body { max-height: 2000px; }
 .accordion-inner { padding: 0 0 8px; }
+
+/* Busca e contagens (Sprint 1) */
+.materias-busca { margin: 12px 0 4px; }
+.materias-busca input {
+    width: 100%; max-width: 420px;
+    padding: 9px 12px;
+    border: 1px solid #cfd8e3;
+    border-radius: 8px;
+    font-size: 13px;
+}
+.materias-th-aulas { width: 110px; }
+.materias-th-aval { width: 260px; }
+.materias-td-contagem { white-space: normal; }
+.materias-contagem {
+    display: inline-block;
+    margin: 1px 4px 1px 0;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #eef4fb;
+    color: #1d4ed8;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.materias-contagem--warn { background: #fef3c7; color: #92400e; }
 </style>
 {% endblock %}
 
@@ -92,11 +117,28 @@
 
 <div class="card">
     <h3>Matérias por Curso</h3>
+    <p class="card-subtitle">
+        {{ total_materias_vinculadas }} matéria(s) em {{ cursos_com_materias }}
+        de {{ cursos|length }} curso(s).
+        {% if cursos_com_materias < cursos|length %}
+            {{ cursos|length - cursos_com_materias }} curso(s) ainda sem matérias vinculadas.
+        {% endif %}
+        A fonte do vínculo é a tabela CursoMateria.
+    </p>
+
+    <div class="materias-busca">
+        <input type="search" id="busca-materias" autocomplete="off"
+               placeholder="Buscar curso ou matéria..."
+               aria-label="Buscar curso ou matéria">
+    </div>
 
     {% if materias_por_curso %}
     <div style="margin-top:12px">
         {% for (curso_id, curso_nome), lista in materias_por_curso.items() %}
-        <div class="accordion-grupo{% if loop.first %} aberto{% endif %}" id="acc-mat-{{ curso_id }}">
+        {% set busca = [curso_nome] %}
+        {% for m in lista %}{% set _ = busca.append(m.nome) %}{% endfor %}
+        <div class="accordion-grupo{% if loop.first and lista %} aberto{% endif %}"
+             id="acc-mat-{{ curso_id }}" data-busca="{{ busca|join(' ')|lower }}">
             <div class="accordion-header" onclick="toggleAcc('acc-mat-{{ curso_id }}')">
                 <h4><span>📚</span> {{ curso_nome }}</h4>
                 <span class="accordion-badge">{{ lista | length }} matéria{{ 's' if lista | length != 1 else '' }}</span>
@@ -109,6 +151,8 @@
                             <thead>
                                 <tr>
                                     <th>Matéria</th>
+                                    <th class="materias-th-aulas">Aulas</th>
+                                    <th class="materias-th-aval">Avaliações</th>
                                     <th class="acoes">Ações</th>
                                 </tr>
                             </thead>
@@ -126,6 +170,16 @@
                                                     data-tooltip="Renomear">✏️</button>
                                         </form>
                                     </td>
+                                    <td class="materias-td-contagem">
+                                        <span class="materias-contagem {{ 'materias-contagem--warn' if m.sem_conteudo else '' }}">
+                                            {{ m.total_aulas }} aula{{ 's' if m.total_aulas != 1 else '' }}
+                                        </span>
+                                    </td>
+                                    <td class="materias-td-contagem">
+                                        <span class="materias-contagem">{{ m.total_provas }} prova{{ 's' if m.total_provas != 1 else '' }}</span>
+                                        <span class="materias-contagem">{{ m.total_exercicios }} exercício{{ 's' if m.total_exercicios != 1 else '' }}</span>
+                                        <span class="materias-contagem">{{ m.total_atividades }} atividade{{ 's' if m.total_atividades != 1 else '' }}</span>
+                                    </td>
                                     <td class="acoes">
                                         <form method="POST" action="/materias" style="display:inline;"
                                               onsubmit="return confirm('Excluir matéria {{ m.nome }}?')">
@@ -137,7 +191,7 @@
                                     </td>
                                 </tr>
                                 {% else %}
-                                <tr><td colspan="2" class="empty-state">Nenhuma matéria neste curso.</td></tr>
+                                <tr><td colspan="4" class="empty-state">Nenhuma matéria vinculada a este curso.</td></tr>
                                 {% endfor %}
                             </tbody>
                         </table>
@@ -146,6 +200,7 @@
             </div>
         </div>
         {% endfor %}
+        <p class="empty-state" id="materias-vazio" hidden>Nenhum curso ou matéria corresponde à busca.</p>
     </div>
     {% else %}
     <p class="empty-state">Nenhuma matéria cadastrada.</p>
@@ -160,5 +215,27 @@ function toggleAcc(id) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('aberto');
 }
+
+document.addEventListener('DOMContentLoaded', function () {
+    const busca = document.getElementById('busca-materias');
+    const vazio = document.getElementById('materias-vazio');
+    if (!busca) return;
+
+    function filtrar() {
+        const termo = busca.value.trim().toLowerCase();
+        let visiveis = 0;
+        document.querySelectorAll('.accordion-grupo').forEach(function (grupo) {
+            const combina = !termo || (grupo.dataset.busca || '').indexOf(termo) !== -1;
+            grupo.hidden = !combina;
+            if (combina) {
+                visiveis++;
+                if (termo) grupo.classList.add('aberto');
+            }
+        });
+        if (vazio) vazio.hidden = visiveis !== 0;
+    }
+
+    busca.addEventListener('input', filtrar);
+});
 </script>
 {% endblock %}

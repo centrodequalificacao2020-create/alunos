@@ -3,6 +3,10 @@ _Gerado na Sessão 5 — 26/08/2026 | Re-verificação completa por módulo (17 
 _Atualizado em 28/09/2026 — adiciona `EntradaCaixa` / `entradas_bp` (entradas manuais de caixa com exclusão lógica)._
 _Atualizado em 26/10/2026 (Sessão 6) — **DT-02 corrigida e verificada**; módulo de certificados introduzido; suíte de testes criada._
 _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certificados`, rotas de emissão/download/cancelamento e snapshot imutável. Renderer agora é determinístico (`invariant=1`), o que torna o `hash_sha256` verificável._
+_Atualizado em 12/11/2026 (Sprint 1) — liberação de conteúdo: painel em árvore curso → matéria → módulo, camada `services/acesso_service.py`, RBAC acadêmico (`academico_required`), tentativas extras editáveis e limpeza de liberações ao excluir matrícula._
+_Atualizado em 12/11/2026 (Sprint 2) — camada única de acesso com herança explícita curso → matéria → módulo → aula/avaliação, painel tri-estado (Herdado/Liberado/Bloqueado), endpoint `POST /liberacoes/lote` e testes de matriz._
+_Atualizado em 12/11/2026 (Sprint 3) — entidade `Modulo`, tabela única `Liberacao` (substitui as cinco tabelas históricas), `Curso.politica_acesso` (`manual`/`aberta`), histórico de reenvios de atividade (`EntregaAtividadeTentativa`, resolve DT-25) e migração idempotente._
+_Atualizado em 12/11/2026 (Sprint 4) — módulos passam a agrupar provas, exercícios e atividades (`modulo_id`), painel de liberações com seleção múltipla e barra única de ações, tentativas em modal e migração `c6d7e8f9a0b1`._
 
 ---
 
@@ -36,7 +40,8 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 * Contas administrativas e docentes. Campos: `usuario` (único), `senha` (hash), `perfil`, `nome`, `cpf`, `data_nascimento`, `status`, `telefone`, `email`, `endereco`.
 
 ### `Curso`
-* Cursos acadêmicos. Campos: `nome`, `valor_mensal`, `valor_matricula`, `valor_total`, `parcelas`, `tipo`, `duracao`.
+* Cursos acadêmicos. Campos: `nome`, `valor_mensal`, `valor_matricula`, `valor_total`, `parcelas`, `tipo`, `duracao`, `politica_acesso` ⭐ NOVO.
+* `politica_acesso` (String(20), default `manual`): `manual` mantém o conteúdo negado até liberação explícita; `aberta` libera todo o conteúdo para matrícula ativa. Um `Liberacao` explícito sempre vence a política.
 * Relacionamentos: → `Aluno`, `Matricula`, `Materia`, `Turma`.
 
 ### `Turma` / `TurmaAluno`
@@ -63,12 +68,14 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 * Presença diária. Campos: `data` (String), `status` (Presente/Falta/Justificada).
 * Unique constraint: `(aluno_id, curso_id, data)`.
 
-### `Materia` / `CursoMateria`
+### `Materia` / `Modulo` / `CursoMateria`
 * Disciplinas dos cursos. `CursoMateria` é tabela N:N entre `Curso` e `Materia` com unique constraint.
-* Relacionamentos: → `Conteudo`, `Nota`, `Exercicio`.
+* `Modulo` ⭐ (Sprint 3/4) — agrupamento de uma matéria. Campos: `materia_id`, `nome`, `ordem`, `ativo`. Unique: `(materia_id, nome)`. Substitui o texto livre `Conteudo.modulo` como fonte da verdade. No Sprint 4 também agrupa `Prova`, `Exercicio` e `Atividade` por `modulo_id`.
+* Relacionamentos: → `Conteudo`, `Nota`, `Exercicio`, `Prova`, `Atividade`.
 
 ### `Conteudo`
-* Aulas/apostilas de uma matéria. Campos: `titulo`, `arquivo` (URL), `arquivo_public_id` ⭐ NOVO (Cloudinary), `video`, `modulo`, `data`.
+* Aulas/apostilas de uma matéria. Campos: `titulo`, `arquivo` (URL), `arquivo_public_id` ⭐ NOVO (Cloudinary), `video`, `modulo` (legado), `modulo_id` ⭐ NOVO, `data`.
+* `modulo_id` aponta para `Modulo`; `Conteudo.modulo` permanece apenas para compatibilidade com telas/importações antigas. A migração do Sprint 3 preenche `modulo_id` a partir do texto existente.
 
 ### `ProgressoAula`
 * Conclusão individual de conteúdo por aluno. Campos: `aluno_id`, `conteudo_id`, `concluido`.
@@ -77,16 +84,16 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 * Nota definitiva do aluno no boletim. Campos: `nota` (Float), `resultado` (Aprovado/Reprovado/Cursando), `publicada`.
 * Unique constraint: `(aluno_id, materia_id, curso_id)`.
 
-### Tabelas de Liberação Granular
-* `AcessoConteudoCurso` — libera acesso ao conteúdo completo de um curso para um aluno. Unique: `(aluno_id, curso_id)`.
-* `MateriaLiberada` — libera matéria específica para aluno em um curso. Unique: `(aluno_id, materia_id, curso_id)`.
-* `ProvaLiberada` — libera prova + controla `extra_tentativas` por aluno. Unique: `(aluno_id, prova_id)`.
-* `ExercicioLiberado` — libera exercício + controla `extra_tentativas` por aluno. Unique: `(aluno_id, exercicio_id)`.
-* `AtividadeLiberada` ⭐ NOVO — libera atividade + controla `extra_tentativas` por aluno. Unique: `(aluno_id, atividade_id)`.
+### Tabelas de Liberação
+* `Liberacao` ⭐ NOVO (Sprint 3) — **fonte única** de liberações. Campos: `aluno_id`, `curso_id`, `escopo` (`curso`/`materia`/`modulo`/`conteudo`/`prova`/`exercicio`/`atividade`), `referencia_id`, `liberado`, `extra_tentativas`, `liberado_por`, `liberado_em`. Unique: `(aluno_id, curso_id, escopo, referencia_id)`.
+* `AcessoConteudoCurso`, `MateriaLiberada`, `ProvaLiberada`, `ExercicioLiberado` e `AtividadeLiberada` — tabelas históricas mantidas apenas como arquivo/rollback. A migração `b5d6e7f8a9c0` copia todos os registros para `Liberacao`; o serviço não as consulta mais. O downgrade copia de volta antes de removê-las. **Nota:** o banco real tem `UNIQUE (aluno_id, materia_id)` em `materias_liberadas`, diferente do model; a nova `Liberacao` usa a chave correta `(aluno_id, curso_id, escopo, referencia_id)`, resolvendo o caso de matéria compartilhada entre cursos.
+* **Regra efetiva (Sprints 3–4):** `services/acesso_service.py` é a **única** camada de decisão. A precedência é `item > módulo > matéria > curso > política do curso > padrão negado`; o primeiro nível com registro decide e, no mesmo nível, `liberado=0` vence. Matéria liberada libera suas aulas e avaliações; módulo liberado libera suas aulas e as avaliações vinculadas a ele; curso liberado libera todo o curso; `politica_acesso='aberta'` libera tudo para matrícula ativa, mas um override explícito continua vencendo. Matrícula ATIVA é pré-condição absoluta: sem ela, tudo é negado mesmo havendo registros. `extra_tentativas` pode criar um override explícito em item herdado, mas nunca em item bloqueado.
+* `EntregaAtividadeTentativa` ⭐ NOVO (Sprint 3 / DT-25) — histórico imutável de cada envio de atividade. `entregas_atividade` continua guardando o estado atual (uma linha por aluno/atividade); o histórico conta `tentativa_num` para limitar reenvios com precisão.
 
 ### `Prova` / `Questao` / `Alternativa`
 * Exame oficial com tempo limite e nota mínima. Resultado incide no boletim (`Nota`).
-* Campos críticos em `Prova`: `tempo_limite` (minutos), `tentativas`, `nota_minima`, `ativa`.
+* Campos críticos em `Prova`: `tempo_limite` (minutos), `tentativas`, `nota_minima`, `ativa`, `modulo_id` ⭐ NOVO (Sprint 4, opcional).
+* `Exercicio` e `Atividade` também recebem `modulo_id` opcional. O vínculo é validado contra a matéria/curso; quando ausente, a avaliação continua no nível da matéria.
 
 ### `RespostaProva` / `RespostaQuestao`
 * Tentativa de prova: `tentativa_num`, `iniciado_em`, `finalizado_em`, `nota_obtida`, `aprovado`.
@@ -161,11 +168,12 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | `pdf_service.py` | `gerar_recibo` ⭐, `gerar_carne`, `gerar_boletim_notas`, `gerar_historico_frequencia`, `gerar_declaracao_conclusao`, `gerar_pre_matricula`, `gerar_declaracao_matricula` ⭐, **`gerar_contrato_assinado`** ⭐ NOVO | `routes/financeiro.py`, `routes/academico.py`, `routes/portal_aluno.py`, `routes/aluno.py` |
 | `notas_service.py` | `calcular_nota_escala` ⭐, `get_materias_do_curso`, `get_notas_map`, `get_boletim`, `salvar_notas`, `get_curso_ativo_do_aluno` | `routes/academico.py`, `routes/portal_aluno.py`, `pdf_service.py` |
 | `frequencia_service.py` | `registrar_frequencia`, `get_historico`, `calcular_percentual`, `normalizar_status` ⭐, `is_presente` ⭐, `percentual_presenca` ⭐ | `routes/academico.py`, `routes/portal_aluno.py`, `pdf_service.py` |
+| `acesso_service.py` ⭐ | `resolver_acesso` ⭐, `pode_acessar_conteudo` ⭐, `pode_realizar_avaliacao` ⭐, `limite_tentativas` ⭐, `tentativas_disponiveis` ⭐, `aplicar_lote` ⭐, `alteracoes_curso` ⭐, `alteracoes_tipo` ⭐, `aplicar_curso` ⭐, `modulo_de_avaliacao`, `modulo_da_materia`, `materias_do_curso`, `modulos_do_curso`, `conteudos_do_curso`, `ids_*_liberadas`, `mapa_liberacoes`, `curso_tem_acesso`, `resumo_matricula`, `aluno_tem_matricula_no_curso`, `aluno_tem_matricula_na_materia`, `definir_extra_tentativas`, `remover_liberacoes_curso`, `remover_liberacoes_item`, `remover_liberacoes_materia`, `remover_liberacoes_aluno` | `routes/liberacoes.py`, `routes/portal_aluno.py`, `routes/provas_aluno.py`, `routes/aluno.py`, `routes/exercicios.py`, `routes/conteudos.py`, `routes/provas.py`, `routes/atividades.py` |
 | `certificado_service.py` ⭐ | `validar_emissao`, `emitir_certificado`, `cancelar_certificado`, `certificados_do_aluno`, `buscar_por_codigo`, `pdf_do_certificado`, `normalizar_cpf`, `gerar_codigo_verificacao` | `routes/certificados.py` |
 | `certificado_pdf.py` ⭐ | `gerar_certificado`, `dados_de_matricula`, `quebrar_em_linhas`, `carregar_layout_padrao` | `services/certificado_service.py` |
 | `certificado_layout.py` ⭐ | `carregar_layout` | `services/certificado_pdf.py` |
 | `aluno_service.py` | `buscar_alunos`, `get_aluno_ou_404` | `routes/aluno.py`, `routes/portal_aluno.py` |
-| `file_service.py` ⭐ | `build_pdf_response`, `serve_local_file`, `proxy_remote_file` | `routes/portal_aluno.py`, `routes/atividades.py` |
+| `file_service.py` ⭐ | `build_pdf_response`, `serve_local_file`, `proxy_remote_file` — apostilas do portal são servidas inline; sem credenciais do Cloudinary, `proxy_remote_file` tenta a URL pública original antes de falhar | `routes/portal_aluno.py`, `routes/atividades.py` |
 | `storage_service.py` ⭐ | `upload_arquivo`, `deletar_arquivo` | `routes/conteudos.py`, `routes/exercicios.py`. **⚠️ `routes/atividades.py` NÃO usa `storage_service`** — usa `file_service.proxy_remote_file`/`serve_local_file` |
 
 ---
@@ -173,7 +181,7 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 ## 6. Regras de Negócio Críticas
 
 * **Exercícios vs Provas:** Exercícios são autoavaliação imediata — resultado NÃO atualiza o boletim (`Nota`). Provas são formais — resultado incide diretamente em `Nota` com status de aprovação baseado em `nota_minima`.
-* **Liberação granular:** Acesso a matérias, provas, exercícios e atividades é controlado por 5 tabelas de liberação individuais, independente da matrícula estar ativa.
+* **Liberação granular e herança (Sprints 3–4):** Acesso a cursos, matérias, módulos, aulas, provas, exercícios e atividades é controlado pela tabela única `Liberacao` (escopo + referência). A fonte única da regra é `services/acesso_service.py`; portal, painel e provas **não** reimplementam a decisão. A precedência é `item > módulo > matéria > curso > política do curso > negado`; no mesmo nível, `liberado=0` vence. Liberar uma matéria concede suas aulas e avaliações; liberar um módulo concede suas aulas e as avaliações vinculadas a ele; liberar o curso concede tudo; `Curso.politica_acesso='aberta'` concede tudo para matrícula ativa, mas um override explícito continua vencendo. Matrícula ATIVA é pré-condição absoluta, inclusive para exercícios, provas e entregas. O painel administrativo usa **seleção múltipla**: cada linha tem checkbox e a barra inferior aplica Liberar/Bloquear/Voltar ao padrão em uma única chamada `POST /liberacoes/lote` (JSON ou formulário), aplicada atomicamente — se uma alteração for inválida, nada é gravado. Selecionar matéria/módulo envia `recursivo=True`, neutralizando overrides dos filhos e preservando `extra_tentativas`. `herdar` remove o override e devolve a decisão ao nível superior. “Liberar curso inteiro” grava apenas o escopo de curso e remove os overrides dos filhos; “Bloquear tudo” nega o curso e todos os overrides existentes. O histórico `EntregaAtividadeTentativa` conta cada reenvio de atividade, então `extra_tentativas` limita exatamente o número de submissões. O estado efetivo aparece como um indicador discreto: verde = liberado, vermelho = bloqueado, aro vazado = segue o padrão. Tentativas extras ficam em um modal acionado pela barra.
 * **Tolerância de tempo em provas:** +30 segundos além do `tempo_limite` configurado para mitigar latência de rede.
 * **Timeout com nota zero:** Se o tempo de envio exceder `tempo_limite + 30s`, a nota é forçada para `0.0` e o aluno é reprovado, independente das respostas.
 * **Nota na escala 0–10:** `(pontos_obtidos / total_pontos) * 10`, arredondado em 2 casas. Se total de pontos ≤ 0, retorna `0.0`.
@@ -186,6 +194,8 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 * **Filtros customizados:** `moeda` (float → R$ formato brasileiro) e `nl2br` (quebras de linha com escape seguro via `markupsafe`, normalizando `<br>` literais).
 * **Segurança de ambiente:** Sem `FLASK_SECRET_KEY` em produção → `RuntimeError` na inicialização. Em dev → chave temporária gerada com `secrets.token_hex(32)` + `warnings.warn`.
 * **SQLite concorrência:** Configurado com `check_same_thread: False`, `timeout: 30s` e `PRAGMA foreign_keys=ON`.
+* **Migração Sprint 3 (`b5d6e7f8a9c0`):** Adiciona `cursos.politica_acesso`, `conteudos.modulo_id`, `modulos`, `liberacoes` e `entregas_atividade_tentativas`; copia as cinco tabelas históricas de liberação e cria a tentativa 1 das entregas antigas. Como `db.create_all()` não altera tabelas existentes, o deploy deve rodar `flask db upgrade` antes de subir o código que usa as novas colunas. A migração é idempotente e o downgrade copia as liberações de volta para as tabelas legadas.
+* **Migração Sprint 4 (`c6d7e8f9a0b1`):** Adiciona `modulo_id` opcional em `provas`, `exercicios` e `atividades`, com índices. O backfill é conservador: associa automaticamente somente quando a matéria tem **exatamente um módulo ativo**; matérias com múltiplos módulos ficam sem vínculo para escolha explícita no formulário. O deploy deve rodar `flask db upgrade` após o Sprint 3.
 * **Contrato digital:** Alunos com `contrato_assinado=False` (explícito, não NULL) são redirecionados para `/aluno/contrato`. Cada aceite gera registro imutável em `ContratoAceite` com SHA-256 do template. NULL = aluno pré-implantação (isento).
 * **Sessão segura:** Cookies com `HttpOnly=True`, `SameSite=Lax`, `Secure` em produção. Expiração em **8 horas** (`PERMANENT_SESSION_LIFETIME = timedelta(hours=8)` em `config.py:64` — o doc v4 dizia 1h; justificativa no código: suportar provas longas). `WTF_CSRF_TIME_LIMIT = 8 * 3600` (o token CSRF foi renomeado/estendido no commit `f3923b7`).
 * **Rate limiting:** Login de aluno limitado a 10/min via Flask-Limiter com storage em memória (`memory://`). **Também** o login do admin (`routes/auth.py:37`) tem `@limiter.limit("10 per minute")` — o doc v4 só citava o do aluno.
@@ -212,7 +222,7 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 * **Datas como String** — simplifica templates, mas delega toda lógica temporal ao Python.
 * **SQLite local** — limitação crítica para SaaS; sem suporte real a writes concorrentes.
 * **Duplo isolamento de sessão** — `@login_required` bloqueia alunos; `@aluno_login_required` bloqueia admin. Separação correta de portais.
-* **RBAC parcial (adoção em expansão)** — `security.py` tem `admin_required`, `financeiro_required` e `relatorio_required` (admin/financeiro/secretaria). **`dashboard.py` atingiu RBAC total** (rotas do dashboard com `@financeiro_required`; as 4 rotas de relatório comercial — `/relatorio`, `/salvar_relatorio`, `/carregar_relatorio/<mes>`, `/relatorio_trimestre/<ano>/<tri>` — com `@relatorio_required`, liberando a secretaria). `funcionario.py` (3 rotas) e `cursos.py` (`excluir_curso`) usam `@admin_required`. `contrato_admin.py` e `atividades.py` (`PERFIS_ADMIN`) validam perfil. Mas `conteudos.py`, `academico.py`, `provas.py`, `liberacoes.py` e as rotas de escrita de `cursos/aluno/financeiro/despesas` ainda usam apenas `@login_required`.
+* **RBAC parcial (adoção em expansão)** — `security.py` tem `admin_required`, `financeiro_required`, `relatorio_required` (admin/financeiro/secretaria) e `academico_required` (admin/administrador/secretaria; Sprint 1). **`dashboard.py` atingiu RBAC total** (rotas do dashboard com `@financeiro_required`; as 4 rotas de relatório comercial — `/relatorio`, `/salvar_relatorio`, `/carregar_relatorio/<mes>`, `/relatorio_trimestre/<ano>/<tri>` — com `@relatorio_required`, liberando a secretaria). `funcionario.py` (3 rotas) e `cursos.py` (`excluir_curso`) usam `@admin_required`; `cursos.py` (`salvar_curso`, `editar_curso`, incluindo `politica_acesso`) usa `@academico_required`. `contrato_admin.py` e `atividades.py` (`PERFIS_ADMIN`) validam perfil. **`liberacoes.py` agora usa `@academico_required` em todas as rotas.** Mas `conteudos.py`, `academico.py`, `provas.py` e as rotas de escrita de `cursos/aluno/financeiro/despesas` ainda usam apenas `@login_required`.
 * **Sem multi-tenancy** — nenhuma query em services ou routes filtra por `tenant_id`. Toda a base de dados é global. Impede SaaS sem refatoração de arquitetura.
 * **`_calcular_nota` parcialmente unificada** — `notas_service.py` tem `calcular_nota_escala` (canônica, `:6`). `portal_aluno.py` importa e wrappa (`:35`). Ainda com cópias locais: `provas_aluno.py:66`, `exercicios.py:31`, `provas.py:9`. Nº de linhas atualizado na v5.
 * **Lógica de negócio duplicada entre services e routes** — cálculo de notas, parsing de datas e validação de tentativas estão implementados tanto nas routes quanto nos services de forma inconsistente.
@@ -266,7 +276,7 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | **DT-03** | **`_calcular_nota` ainda duplicada em 3 rotas** — `provas_aluno.py:66`, `exercicios.py:31`, `provas.py:9` têm suas próprias implementações. Apenas `portal_aluno.py` importa do service. | `routes/provas_aluno.py`, `routes/exercicios.py`, `routes/provas.py` | Divergência de comportamento entre módulos |
 | **DT-04** | **Mensagem de erro de data contraditória** — `_validar_data` faz parse de `YYYY-MM-DD` (`:84`) mas a mensagem orienta `DD/MM/AAAA` (`:93`). Se o usuário seguir a mensagem, o parse falha. | `services/matricula_service.py:75-93` | Confusão do usuário, erros de cadastro |
 | **DT-05** | **Arredondamento de parcelas de material sem ajuste da última** — `round(valor_material / parcelas_material, 2)` por parcela, sem compensar o saldo na última. Perda de centavos. | `services/matricula_service.py:294` | Perda financeira acumulada |
-| **DT-06** | **Deleção física de questões de prova** — `excluir_prova` (`:104-152`) deleta `RespostaQuestao`, `RespostaProva`, **`ProvaLiberada`** (não citado no doc v4), `Alternativa`, `Questao` e `Prova` em cascata manual. Remove registros referenciados por respostas históricas. | `routes/provas.py:104-152` | Corrompe histórico de notas e tentativas |
+| **DT-06** | **Deleção física de questões de prova** — `excluir_prova` (`:104-152`) deleta `RespostaQuestao`, `RespostaProva`, `Liberacao` da prova (escopo `prova`), `Alternativa`, `Questao` e `Prova` em cascata manual. Remove registros referenciados por respostas históricas. | `routes/provas.py:104-152` | Corrompe histórico de notas e tentativas |
 | **DT-07** | **Deleção física de questões de exercício** — `cascade="all, delete-orphan"` em `Exercicio.questoes` e `ExercicioQuestao.alternativas`. Mesmo problema da DT-06. | `models.py` (relationships) | Corrompe histórico de respostas |
 
 ### 🟠 Altas (risco de inconsistência ou bugs intermitentes)
@@ -291,10 +301,11 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | **DT-18** | **Mensalidades com fallback para `curso_id=None`** — Mesmo padrão da DT-17 para mensalidades. | `routes/portal_aluno.py:461` | Dados inconsistentes |
 | **DT-19** | **Templates não versionados junto com código** — Mudanças no contrato (`_VERSAO_CONTRATO = "v1.0"`) não têm mecanismo de versionamento automático. | `routes/portal_aluno.py:32` | Risco de disputa legal sem rastreabilidade |
 | **DT-20** 🆕 | **`aluno.py` duplica lógica de matrícula** — `matricular_aluno` (:511) e `atualizar_status_matricula` (:546) manipulam `Matricula.status` diretamente, sem usar `matricula_service.normalizar_status`. O §5 afirmava que `aluno.py` chama o service, mas não usa. | `routes/aluno.py:511,546` | Divergência de comportamento financeiro |
-| **DT-21** 🆕 | **`liberacoes.py` não controla `AcessoConteudoCurso` nem `extra_tentativas`** — O §3/§6 afirmava o painel de liberações gerencia as 5 tabelas e o campo `extra_tentativas`. O código só manipula `MateriaLiberada`, `ProvaLiberada`, `ExercicioLiberado`, `AtividadeLiberada` e grava apenas `liberado/liberado_por/liberado_em`. `AcessoConteudoCurso` é tratado só em `aluno.py`. | `routes/liberacoes.py` | Funcionalidade documentada não implementada no painel; `extra_tentativas` nunca é gravado |
+| **DT-21** ✅ RESOLVIDA (Sprints 1–4) | **`extra_tentativas` e liberações no painel** — O painel agora usa checkboxes, barra única de Liberar/Bloquear/Voltar ao padrão e modal de tentativas (0–99). Módulos incluem aulas e avaliações. A fonte única é `Liberacao`; a exclusão de matrícula remove as linhas via `acesso_service.remover_liberacoes_curso`. | `routes/liberacoes.py`, `services/acesso_service.py`, `templates/liberacoes.html` | Resolvida: seleção em lote, tentativas em modal, módulos com avaliações e sem linhas órfãs |
 | **DT-22** 🆕 | **Input de valores sem validação de tipo** — `float(f.get("valor_mensal") or 0)` e `int(f.get("parcelas") or 1)` em `cursos.py:29-30,125`; `float(f.get("valor") or 0)` em `despesas.py:40,66`, sem `try/except`. Input não numérico → `ValueError` → HTTP 500. | `routes/cursos.py`, `routes/despesas.py` | Falha de robustez; input inválido derruba a rota |
 | ~~**DT-23**~~ ✅ | ~~**Certificado não persiste metadados**~~ — **Resolvida na Sessão 7.** Tabela `certificados` com snapshot imutável (nome, CPF, curso, carga horária, aproveitamento, datas), `codigo_verificacao` único, `hash_sha256` do PDF, `layout_id`, autor e timestamps. Rotas: `GET/POST /aluno/<id>/certificados`, `GET /certificados/<id>/pdf`, `POST /certificados/<id>/cancelar` (lógico). O renderer passou a usar `invariant=1`, então o hash é reproduzível e detecta adulteração. | `models.Certificado`, `services/certificado_service.py`, `routes/certificados.py` | ~~Emissão sem rastreabilidade~~ |
 | **DT-24** 🆕🟡 | **Nenhuma matrícula concluída possui nota publicada** — 68 matrículas `CONCLUIDA`, **zero** com nota no mesmo curso; 423 notas com `publicada=0`. Não é possível derivar `aproveitamento` do banco. Consequência de BUG-15/DT-01 ou de notas nunca publicadas. | `cqp.db` / fluxo de notas | Aproveitamento precisa ser informado manualmente |
+| **DT-25** ✅ RESOLVIDA (Sprint 3) | **Reenvios de atividade não são contados** — `entregas_atividade_tentativas` registra cada submissão com `tentativa_num`; `entregas_atividade` continua com o estado atual. `acesso_service._tentativas_usadas(..., "atividade", ...)` usa o maior `tentativa_num` e `entregar_atividade` grava uma nova linha a cada envio. A migração `b5d6e7f8a9c0` cria a tentativa 1 para entregas antigas. | `models.EntregaAtividadeTentativa`, `routes/portal_aluno.entregar_atividade`, `services/acesso_service.py` | ~~Extras de atividade sem limite exato~~ — resolvida |
 
 ---
 
@@ -328,7 +339,10 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | `routes/contrato_admin.py` | Endpoints administrativos para auditoria de aceites de contrato (`GET /admin/alunos/<id>/contrato/aceites`) e reset de assinatura (`POST /admin/alunos/<id>/contrato/reset`). |
 | `routes/entradas_caixa.py` ⭐ | Entradas de caixa manuais (tabela `entradas_caixa`). Rotas: `GET/POST /entradas-caixa` (listagem/criação) e `POST /entradas-caixa/<id>/cancelar` (exclusão lógica). Todas com `@financeiro_required`. Helpers: `_validar`, `_listar`, `_usuario`. |
 | `models.ContratoAceite` | Tabela imutável de log de aceite de contrato digital com SHA-256, IP e User-Agent. |
-| `models.AtividadeLiberada` | Tabela de liberação granular de atividades com `extra_tentativas`. |
+| `models.AtividadeLiberada` | Tabela histórica de liberação granular de atividades (arquivo/rollback; substituída por `Liberacao` no Sprint 3). |
+| `models.Modulo` ⭐ | Entidade de módulo da matéria (Sprint 3/4): `materia_id`, `nome`, `ordem`, `ativo`. Unique `(materia_id, nome)`. Também agrupa provas, exercícios e atividades via `modulo_id`. |
+| `models.Liberacao` ⭐ | Tabela única de liberações (Sprint 3): escopo polimórfico (`curso`/`materia`/`modulo`/`conteudo`/`prova`/`exercicio`/`atividade`), `referencia_id`, `curso_id`, `liberado`, `extra_tentativas`, autor e timestamp. |
+| `models.EntregaAtividadeTentativa` ⭐ | Histórico imutável de envios de atividade (DT-25). Cada submissão grava `tentativa_num`, arquivos, status, nota e feedback. |
 | `GET /aluno/csrf-token` | Endpoint heartbeat (`portal_aluno.py:296`) que renova o token/cookie CSRF em páginas longas (provas/exercícios/atividades). Commit `f3923b7`. |
 | `exercicios.py` recalculo em lote | Funções `_recalcular_tentativas_sem_nota` (~380-420) e `recalcular_pontos_todos` (~447), além de `_pontos_minimo_aprovacao` (:37) que converte `nota_minima` (0-10) para pontos brutos. |
 | `gerar_contrato_assinado` | PDF de comprovante de aceite de contrato digital (versão, hash SHA-256, IP, user-agent) em `pdf_service.py:575-740`. |
@@ -340,7 +354,7 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | `models.Certificado` ⭐ | Snapshot imutável do certificado emitido + `codigo_verificacao` (único), `hash_sha256`, `layout_id`, autor e timestamps. Cancelamento é lógico (`status=CANCELADO`), nunca exclusão. |
 | `layouts/certificado_cqp.toml` ⭐ | Especificação visual do certificado (v1). Editar aqui não exige tocar em Python. |
 | `static/fonts/` ⭐ | Liberation Sans (4 pesos) + `LICENSE-Liberation.txt` (SIL OFL 1.1). Métricas idênticas ao Arial, sem depender de fonte do SO. |
-| `tests/` ⭐ | **Primeira suíte de testes do projeto** (144 testes). `conftest.py` usa SQLite em memória — nunca toca `cqp.db`. |
+| `tests/` ⭐ | **Primeira suíte de testes do projeto** (278 testes). `conftest.py` usa SQLite em memória — nunca toca `cqp.db`. |
 
 ---
 
@@ -353,7 +367,7 @@ _Atualizado em 26/10/2026 (Sessão 7) — **DT-23 resolvida**: tabela `certifica
 | Unificar `_calcular_nota` nas 3 rotas restantes | Não | Baixo |
 | ~~Corrigir `gerar_historico_frequencia`~~ ✅ **Feito na v6** — o bug real estava em `calcular_percentual`, não no PDF | Não | Baixo |
 | ~~Corrigir `gerar_boletim_notas` (nota zero → `if n is not None`)~~ ✅ **Feito na v5** (`pdf_service.py:236`) | Não | Baixo |
-| Adicionar `extra_tentativas` no painel de liberações + `AcessoConteudoCurso` | Não | Médio |
+| ~~Adicionar `extra_tentativas` no painel de liberações + `AcessoConteudoCurso`~~ ✅ **Feito nas Sprints 1–3** — tabela única `Liberacao`, módulos e política de acesso | Não | Médio |
 | Validar input numérico em `cursos.py`/`despesas.py` (DT-22) | Não | Baixo |
 | Corrigir mensagem de erro de data em `_validar_data` | Não | Baixo |
 | Migrar storage de imagens do PDF service para Cloudinary | Não | Médio |

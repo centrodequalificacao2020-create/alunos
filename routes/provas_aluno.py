@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, render_template, request, redirect, flash, session, abort, current_app
 from db import db
 from security import aluno_login_required
+from services import acesso_service
 
 provas_aluno_bp = Blueprint("provas_aluno", __name__)
 
@@ -37,6 +38,15 @@ def _tentativas_usadas(prova_id, aluno_id):
         return 0
 
 
+def _max_tentativas_prova(prova, aluno_id):
+    """Total de tentativas = base da prova + extras, via camada única."""
+    from services.acesso_service import limite_tentativas
+    try:
+        return limite_tentativas(aluno_id, "prova", prova.id)
+    except Exception:
+        return prova.tentativas or 1
+
+
 def _ultima_tentativa(prova_id, aluno_id):
     from models import RespostaProva
     try:
@@ -51,16 +61,23 @@ def _ultima_tentativa(prova_id, aluno_id):
 
 
 def _prova_liberada_para(prova_id, aluno_id):
-    """Verifica se a prova foi explicitamente liberada para o aluno."""
-    from models import ProvaLiberada
+    """Verifica se a prova está efetivamente acessível ao aluno.
+
+    A decisão vem de ``acesso_service`` e inclui a herança curso → matéria
+    → prova. Falha fechada: qualquer erro nega o acesso.
+    """
     try:
-        pl = ProvaLiberada.query.filter_by(
-            prova_id=prova_id, aluno_id=aluno_id, liberado=1
-        ).first()
-        return pl is not None
-    except Exception:
-        # Se a tabela ainda não existir, permite acesso (modo degradado)
-        return True
+        from services.acesso_service import pode_realizar_avaliacao
+        return bool(
+            pode_realizar_avaliacao(aluno_id, "prova", prova_id)
+        )
+    except Exception as exc:
+        current_app.logger.error(
+            f"[_prova_liberada_para] Erro ao verificar liberação "
+            f"prova_id={prova_id} aluno_id={aluno_id}: {exc}",
+            exc_info=True,
+        )
+        return False
 
 
 def _calcular_nota(nota_total, pontos_max):
@@ -153,16 +170,25 @@ def listar_provas_aluno():
                                aluno=aluno, provas=[])
 
     provas = []
+    acessos = {
+        curso_id: acesso_service.resolver_acesso(aluno.id, curso_id)
+        for curso_id in cursos_aluno
+    }
     for prova in provas_raw:
-        # Só exibe provas liberadas para este aluno
-        if not _prova_liberada_para(prova.id, aluno.id):
+        acesso = acessos.get(prova.curso_id)
+        if acesso is None or not acesso.permite_avaliacao(
+            "prova", prova.id
+        ):
             continue
+        decisao = acesso.decisao("prova", prova.id)
         tentativas_feitas = _tentativas_usadas(prova.id, aluno.id)
-        pode_fazer        = tentativas_feitas < prova.tentativas
-        ultima            = _ultima_tentativa(prova.id, aluno.id)
+        max_tentativas = (prova.tentativas or 1) + decisao.extra_tentativas
+        pode_fazer = tentativas_feitas < max_tentativas
+        ultima = _ultima_tentativa(prova.id, aluno.id)
         provas.append({
             "prova":             prova,
             "tentativas_feitas": tentativas_feitas,
+            "max_tentativas":    max_tentativas,
             "pode_fazer":        pode_fazer,
             "ultima":            ultima,
         })
@@ -193,7 +219,8 @@ def realizar_prova(prova_id):
 
     # ── Verificação 3: tentativas disponíveis ────────────────────────────────
     tentativas_feitas = _tentativas_usadas(prova_id, aluno.id)
-    if tentativas_feitas >= prova.tentativas:
+    max_tentativas = _max_tentativas_prova(prova, aluno.id)
+    if tentativas_feitas >= max_tentativas:
         flash("Você já utilizou todas as tentativas desta prova.", "erro")
         return redirect("/aluno/provas")
 

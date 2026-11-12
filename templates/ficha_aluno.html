@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Ficha — {{ aluno.nome }}{% endblock %}
 
+{% block styles %}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+{% endblock %}
+
 {% block content %}
 <div class="card">
     <div class="card-header--between">
@@ -273,7 +277,6 @@
                     <th>Data Matrícula</th>
                     <th>Cadastrado em</th>
                     <th>Status</th>
-                    <th class="ficha-th-centro">Conteúdo</th>
                     <th class="acoes-texto">Ações</th>
                 </tr>
             </thead>
@@ -311,10 +314,6 @@
                             </select>
                         </form>
                     </td>
-                    <td class="ficha-td-conteudo">
-                        <a href="/liberacoes/aluno/{{ aluno.id }}?curso_id={{ m.curso_id }}"
-                           class="btn btn-sm btn-lib-conteudo">Liberar conteúdos</a>
-                    </td>
                     <td class="acoes-texto">
                         <form method="POST" action="/excluir_matricula/{{ m.id }}"
                               class="ficha-form-inline"
@@ -328,6 +327,103 @@
                 {% endfor %}
             </tbody>
         </table>
+    </div>
+    {% else %}
+    <p class="empty-state">Nenhuma matrícula registrada para este aluno.</p>
+    {% endif %}
+</details>
+
+{# ===== ACESSO AO CONTEÚDO ===== #}
+{% set ns_acesso = namespace(com=0) %}
+{% for m in matriculas %}
+    {% if m.acesso_resumo and m.acesso_resumo.tem_acesso %}
+        {% set ns_acesso.com = ns_acesso.com + 1 %}
+    {% endif %}
+{% endfor %}
+<details class="card ficha-card-secao" id="ficha-sec-acesso" open>
+    <summary class="ficha-accordion-summary">
+        <span>Acesso ao conteúdo</span>
+        <span class="ficha-accordion-contagem">{{ ns_acesso.com }}/{{ matriculas|length }} com acesso</span>
+    </summary>
+
+    {% if matriculas %}
+    <div class="ficha-acesso-grid">
+        {% for m in matriculas %}
+        {% set ar = m.acesso_resumo %}
+        {% set pct = ((ar.liberados / ar.total_recursos) * 100)|round|int if ar.total_recursos else 0 %}
+        {% set rotulo = {'bloqueado': 'Bloqueado', 'parcial': 'Parcial', 'liberado': 'Liberado', 'sem_conteudo': 'Sem conteúdo'}.get(ar.status, ar.status) %}
+        <div class="ficha-acesso-card ficha-acesso-card--{{ ar.status }}">
+            <div class="ficha-acesso-head">
+                <div class="ficha-acesso-ident">
+                    <h4 class="ficha-acesso-curso">{{ m.curso_nome }}</h4>
+                    <p class="ficha-acesso-meta">Matrícula {{ m.status|lower }}</p>
+                </div>
+                <span class="ficha-acesso-status ficha-acesso-status--{{ ar.status }}">
+                    <i class="fas fa-{{ 'lock-open' if ar.tem_acesso else 'lock' }}"></i>
+                    {{ rotulo }}
+                </span>
+            </div>
+
+            <div class="ficha-acesso-progresso">
+                <div class="ficha-acesso-progresso-topo">
+                    <span>{{ ar.liberados }} de {{ ar.total_recursos }} recursos liberados</span>
+                    <strong>{{ pct }}%</strong>
+                </div>
+                <div class="ficha-acesso-bar" role="progressbar"
+                     aria-label="Progresso de liberação de {{ m.curso_nome }}"
+                     aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100">
+                    <span style="width:{{ pct }}%"></span>
+                </div>
+            </div>
+
+            <div class="ficha-acesso-metricas">
+                <div class="ficha-acesso-metrica">
+                    <span>Matérias</span>
+                    <strong>{{ ar.materias_liberadas }}/{{ ar.materias_total }}</strong>
+                </div>
+                <div class="ficha-acesso-metrica">
+                    <span>Aulas</span>
+                    <strong>{{ ar.aulas_liberadas }}/{{ ar.aulas_total }}</strong>
+                </div>
+                <div class="ficha-acesso-metrica">
+                    <span>Provas</span>
+                    <strong>{{ ar.provas_liberadas }}/{{ ar.provas_total }}</strong>
+                </div>
+                <div class="ficha-acesso-metrica">
+                    <span>Exercícios</span>
+                    <strong>{{ ar.exercicios_liberados }}/{{ ar.exercicios_total }}</strong>
+                </div>
+                <div class="ficha-acesso-metrica">
+                    <span>Atividades</span>
+                    <strong>{{ ar.atividades_liberadas }}/{{ ar.atividades_total }}</strong>
+                </div>
+            </div>
+
+            {% if ar.materias_total and ar.materias_com_conteudo < ar.materias_total %}
+            <p class="ficha-acesso-alerta">
+                <i class="fas fa-triangle-exclamation"></i>
+                {{ ar.materias_total - ar.materias_com_conteudo }} matéria(s) sem aulas cadastradas.
+                O aluno verá “conteúdo em preparação” se elas forem liberadas.
+            </p>
+            {% endif %}
+
+            <div class="ficha-acesso-rodape">
+                <p class="ficha-acesso-meta ficha-acesso-meta--rodape">
+                    {% if ar.ultima_alteracao_em %}
+                        {% set d = ar.ultima_alteracao_em|string %}
+                        Última alteração em {{ d[8:10] }}/{{ d[5:7] }}/{{ d[0:4] }}
+                        {% if d|length >= 16 %} às {{ d[11:16] }}{% endif %}
+                        {% if ar.ultima_alteracao_por %} por {{ ar.ultima_alteracao_por }}{% endif %}
+                    {% else %}
+                        Nenhuma liberação registrada.
+                    {% endif %}
+                </p>
+                <a href="/liberacoes/aluno/{{ aluno.id }}?curso_id={{ m.curso_id }}"
+                   class="btn btn-sm btn-azul"
+                   title="Gerenciar acesso ao conteúdo">Gerenciar liberações</a>
+            </div>
+        </div>
+        {% endfor %}
     </div>
     {% else %}
     <p class="empty-state">Nenhuma matrícula registrada para este aluno.</p>

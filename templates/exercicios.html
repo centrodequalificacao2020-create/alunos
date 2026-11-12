@@ -119,6 +119,17 @@ textarea{ resize:vertical; min-height:70px; }
       </div>
       <div class="form-row full">
         <div>
+          <label>Módulo (opcional)</label>
+          <select name="modulo_id">
+            <option value="">— Sem módulo —</option>
+            {% for mod in materia.modulos if mod.ativo %}
+            <option value="{{ mod.id }}">{{ mod.nome }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="form-row full">
+        <div>
           <label>Arquivo (PDF, imagem, Word)</label>
           <input type="file" name="arquivo" accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.docx,.doc">
         </div>

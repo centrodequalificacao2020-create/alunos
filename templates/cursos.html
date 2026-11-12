@@ -176,6 +176,13 @@ function abrirAba(aba) {
                 </select>
             </div>
             <div class="campo">
+                <label for="politica_acesso">Política de acesso</label>
+                <select id="politica_acesso" name="politica_acesso">
+                    <option value="manual" selected>Manual (conteúdo bloqueado até liberar)</option>
+                    <option value="aberta">Aberta (libera tudo para matrícula ativa)</option>
+                </select>
+            </div>
+            <div class="campo">
                 <label for="valor_mensal">Valor Mensal (R$)</label>
                 <input type="number" id="valor_mensal" name="valor_mensal"
                        step="0.01" min="0" value="0" oninput="calcularTotal()">

@@ -31,10 +31,21 @@ def atividades():
         descricao  = request.form.get("descricao", "").strip() or None
         curso_id   = request.form.get("curso_id", type=int)
         materia_id = request.form.get("materia_id", type=int) or None
+        modulo_id  = request.form.get("modulo_id", type=int) or None
 
         if not titulo or not curso_id:
             flash("Título e curso são obrigatórios.", "erro")
             return redirect("/atividades")
+
+        from services import acesso_service
+        modulo, erro = acesso_service.modulo_de_avaliacao(
+            curso_id, materia_id, modulo_id
+        )
+        if erro:
+            flash(erro, "erro")
+            return redirect("/atividades")
+        if modulo is not None and not materia_id:
+            materia_id = modulo.materia_id
 
         enunciados = request.form.getlist("enunciado[]")
         enunciados = [e.strip() for e in enunciados if e.strip()]
@@ -47,6 +58,7 @@ def atividades():
             descricao  = descricao,
             curso_id   = curso_id,
             materia_id = materia_id,
+            modulo_id  = modulo.id if modulo else None,
             ativa      = 1,
             criado_em  = datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             criado_por = _operador(),
@@ -89,10 +101,21 @@ def editar_atividade(atv_id):
         descricao  = request.form.get("descricao", "").strip() or None
         curso_id   = request.form.get("curso_id", type=int)
         materia_id = request.form.get("materia_id", type=int) or None
+        modulo_id  = request.form.get("modulo_id", type=int) or None
 
         if not titulo or not curso_id:
             flash("Título e curso são obrigatórios.", "erro")
             return redirect(f"/atividades/{atv_id}/editar")
+
+        from services import acesso_service
+        modulo, erro = acesso_service.modulo_de_avaliacao(
+            curso_id, materia_id, modulo_id
+        )
+        if erro:
+            flash(erro, "erro")
+            return redirect(f"/atividades/{atv_id}/editar")
+        if modulo is not None and not materia_id:
+            materia_id = modulo.materia_id
 
         enunciados = request.form.getlist("enunciado[]")
         enunciados = [e.strip() for e in enunciados if e.strip()]
@@ -104,6 +127,7 @@ def editar_atividade(atv_id):
         atv.descricao  = descricao
         atv.curso_id   = curso_id
         atv.materia_id = materia_id
+        atv.modulo_id  = modulo.id if modulo else None
 
         AtividadeQuestao.query.filter_by(atividade_id=atv_id).delete(
             synchronize_session=False
@@ -134,12 +158,14 @@ def editar_atividade(atv_id):
 @atividades_bp.route("/atividades/excluir/<int:atv_id>", methods=["POST"])
 @login_required
 def excluir_atividade(atv_id):
-    from models import AtividadeLiberada
+    from models import EntregaAtividadeTentativa
+    from services import acesso_service
     atv = db.get_or_404(Atividade, atv_id)
 
-    AtividadeLiberada.query.filter_by(atividade_id=atv_id).delete(
-        synchronize_session="fetch"
-    )
+    acesso_service.remover_liberacoes_item("atividade", atv_id)
+    EntregaAtividadeTentativa.query.filter_by(
+        atividade_id=atv_id
+    ).delete(synchronize_session="fetch")
 
     db.session.delete(atv)
     db.session.commit()

@@ -1,11 +1,55 @@
 import os
+import unicodedata
 from flask import Blueprint, render_template, request, redirect, flash, current_app
 from db import db
-from models import Conteudo, Materia, CursoMateria, Curso, ProgressoAula
+from models import Conteudo, Materia, CursoMateria, Curso, Modulo, ProgressoAula
 from security import login_required, extensao_permitida
 
 
 conteudos_bp = Blueprint("conteudos", __name__)
+
+
+def _chave_modulo(nome):
+    texto = unicodedata.normalize("NFKD", (nome or "").strip())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return texto.casefold()
+
+
+def _resolver_modulo(materia_id, nome, criar=True):
+    """Resolve/cria o ``Modulo`` a partir do nome digitado no formulário.
+
+    O texto ``Conteudo.modulo`` continua sendo gravado em paralelo para
+    compatibilidade com telas antigas, mas ``modulo_id`` é a fonte da
+    verdade a partir do Sprint 3.
+    """
+    nome = (nome or "").strip()
+    if not nome or not materia_id:
+        return None
+    try:
+        materia_id = int(materia_id)
+    except (TypeError, ValueError):
+        return None
+    chave = _chave_modulo(nome)
+    modulo = next(
+        (
+            registro for registro in Modulo.query.filter_by(
+                materia_id=materia_id
+            ).all()
+            if _chave_modulo(registro.nome) == chave
+        ),
+        None,
+    )
+    if modulo is None and criar:
+        ultima = db.session.query(
+            db.func.max(Modulo.ordem)
+        ).filter_by(materia_id=materia_id).scalar()
+        modulo = Modulo(
+            materia_id=materia_id, nome=nome,
+            ordem=(int(ultima) + 1) if ultima is not None else 1,
+        )
+        db.session.add(modulo)
+        db.session.flush()
+    return modulo
 
 
 @conteudos_bp.route("/conteudos", methods=["GET", "POST"])
@@ -40,10 +84,12 @@ def conteudos():
                 flash(f"Erro ao enviar arquivo: {e}", "erro")
                 return redirect("/conteudos")
 
+        modulo_obj = _resolver_modulo(materia_id, modulo)
         c = Conteudo(
             titulo            = titulo,
             materia_id        = materia_id,
             modulo            = modulo or None,
+            modulo_id         = modulo_obj.id if modulo_obj else None,
             arquivo           = caminho_db,
             arquivo_public_id = public_id,
             video             = video,
@@ -81,7 +127,9 @@ def conteudos():
 @conteudos_bp.route("/conteudos/excluir/<int:id>", methods=["POST"])
 @login_required
 def excluir_conteudo(id):
+    from services import acesso_service
     c = Conteudo.query.get_or_404(id)
+    acesso_service.remover_liberacoes_item("conteudo", id)
 
     ProgressoAula.query.filter_by(conteudo_id=id).delete()
 
@@ -112,7 +160,9 @@ def editar_conteudo(id):
 
     if titulo:
         c.titulo = titulo
+    modulo_obj = _resolver_modulo(c.materia_id, modulo)
     c.modulo = modulo or None
+    c.modulo_id = modulo_obj.id if modulo_obj else None
     c.video  = video  or None
 
     arquivo = request.files.get("arquivo")

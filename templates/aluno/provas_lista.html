@@ -137,7 +137,7 @@ body { background:var(--bg); font-family:'Segoe UI',sans-serif; color:#fff; min-
         <div style="display:flex;align-items:center;gap:10px;">
             <span style="font-size:12px;opacity:.45">Tentativas:</span>
             <div class="tent-barra">
-                {% for i in range(p.tentativas) %}
+                {% for i in range(item.max_tentativas) %}
                     {% if i < tf %}
                         {% if ul and ul.aprovado == 1 and i == tf - 1 %}
                         <div class="tent-bola aprov" title="Aprovado"></div>
@@ -151,7 +151,7 @@ body { background:var(--bg); font-family:'Segoe UI',sans-serif; color:#fff; min-
                     {% endif %}
                 {% endfor %}
             </div>
-            <span style="font-size:12px;opacity:.35">{{ tf }}/{{ p.tentativas }}</span>
+            <span style="font-size:12px;opacity:.35">{{ tf }}/{{ item.max_tentativas }}</span>
         </div>
 
         <div class="prova-acoes">

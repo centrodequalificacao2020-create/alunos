@@ -166,13 +166,56 @@ def materias():
             db.session.commit()
             flash("Matéria excluída!", "sucesso")
         return redirect("/materias")
-    materias_por_curso = {
-        (c.id, c.nome): Materia.query.filter_by(curso_id=c.id, ativa=1)
-                                      .order_by(Materia.nome).all()
-        for c in cursos
-    }
-    return render_template("materias.html", cursos=cursos,
-                           materias_por_curso=materias_por_curso)
+    materias_por_curso = {}
+    # Contagens por matéria para dar contexto ao admin antes de publicar.
+    from models import Conteudo, Prova, Exercicio, Atividade
+    aulas_por_mat = dict(
+        db.session.query(Conteudo.materia_id, db.func.count(Conteudo.id))
+        .group_by(Conteudo.materia_id).all()
+    )
+    provas_por_mat = dict(
+        db.session.query(Prova.materia_id, db.func.count(Prova.id))
+        .filter(Prova.ativa == 1).group_by(Prova.materia_id).all()
+    )
+    ex_por_mat = dict(
+        db.session.query(Exercicio.materia_id, db.func.count(Exercicio.id))
+        .filter(Exercicio.ativo == 1).group_by(Exercicio.materia_id).all()
+    )
+    atv_por_mat = dict(
+        db.session.query(Atividade.materia_id, db.func.count(Atividade.id))
+        .filter(Atividade.ativa == 1).group_by(Atividade.materia_id).all()
+    )
+
+    for c in cursos:
+        lista = (
+            Materia.query
+            .join(CursoMateria, CursoMateria.materia_id == Materia.id)
+            .filter(CursoMateria.curso_id == c.id, Materia.ativa == 1)
+            .order_by(Materia.nome)
+            .all()
+        )
+        for m in lista:
+            m.total_aulas = aulas_por_mat.get(m.id, 0)
+            m.total_provas = provas_por_mat.get(m.id, 0)
+            m.total_exercicios = ex_por_mat.get(m.id, 0)
+            m.total_atividades = atv_por_mat.get(m.id, 0)
+            m.sem_conteudo = m.total_aulas == 0
+        materias_por_curso[(c.id, c.nome)] = lista
+
+    total_materias_vinculadas = len({
+        m.id for lista in materias_por_curso.values() for m in lista
+    })
+    cursos_com_materias = sum(
+        1 for lista in materias_por_curso.values() if lista
+    )
+
+    return render_template(
+        "materias.html",
+        cursos=cursos,
+        materias_por_curso=materias_por_curso,
+        total_materias_vinculadas=total_materias_vinculadas,
+        cursos_com_materias=cursos_com_materias,
+    )
 
 
 # ─────────────────────────── NOTAS ───────────────────────────

@@ -2,7 +2,9 @@ from datetime import date, datetime
 from flask import Blueprint, render_template, request, redirect, flash, jsonify, session, url_for, send_file
 from db import db
 from models import Aluno, Curso, Mensalidade, Matricula
-from security import login_required, verificar_senha, hash_senha
+from security import (
+    login_required, verificar_senha, hash_senha, academico_required,
+)
 from sqlalchemy import func, text
 from sqlalchemy.exc import OperationalError
 
@@ -14,33 +16,22 @@ def _cpf_limpo(cpf: str) -> str:
     return (cpf or "").replace(".", "").replace("-", "").replace(" ", "").strip()
 
 
-def _get_acesso(aluno_id, curso_id):
-    try:
-        from models import AcessoConteudoCurso
-        return AcessoConteudoCurso.query.filter_by(
-            aluno_id=aluno_id, curso_id=curso_id
-        ).first()
-    except OperationalError:
-        return None
-
-
 def _toggle_acesso(aluno_id, curso_id, acao, admin_nome):
+    """Aplica uma ação no escopo do curso pela camada única de acesso.
+
+    Retorna o ``ResultadoLote`` ou ``None`` em caso de falha inesperada.
+    """
+    from services.acesso_service import aplicar_curso
+
+    if acao not in {"liberar", "bloquear", "herdar"}:
+        return None
     try:
-        from models import AcessoConteudoCurso
-        acesso = AcessoConteudoCurso.query.filter_by(
-            aluno_id=aluno_id, curso_id=curso_id
-        ).first()
-        if acesso is None:
-            acesso = AcessoConteudoCurso(aluno_id=aluno_id, curso_id=curso_id)
-            db.session.add(acesso)
-        acesso.liberado     = 1 if acao == "liberar" else 0
-        acesso.liberado_por = admin_nome
-        acesso.liberado_em  = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        db.session.commit()
-        return True
-    except OperationalError:
+        return aplicar_curso(
+            aluno_id, curso_id, acao, operador=admin_nome
+        )
+    except Exception:
         db.session.rollback()
-        return False
+        return None
 
 
 def _data_vencida(vencimento, hoje=None):
@@ -200,7 +191,9 @@ def excluir_aluno(id):
     from models import (
         Usuario, TurmaAluno, Nota, Frequencia, ProgressoAula,
         RespostaProva, RespostaExercicio, EntregaAtividade,
-        MateriaLiberada, ProvaLiberada, ExercicioLiberado, AtividadeLiberada,
+        EntregaAtividadeTentativa, Liberacao,
+        AcessoConteudoCurso, MateriaLiberada, ProvaLiberada,
+        ExercicioLiberado, AtividadeLiberada,
     )
     senha = request.form.get("senha", "")
     user  = db.session.get(Usuario, session.get("usuario_id"))
@@ -211,10 +204,13 @@ def excluir_aluno(id):
     a    = db.get_or_404(Aluno, id)
     nome = a.nome
 
-    AtividadeLiberada.query.filter_by(aluno_id=id).delete()
-    ExercicioLiberado.query.filter_by(aluno_id=id).delete()
-    ProvaLiberada.query.filter_by(aluno_id=id).delete()
+    Liberacao.query.filter_by(aluno_id=id).delete()
+    AcessoConteudoCurso.query.filter_by(aluno_id=id).delete()
     MateriaLiberada.query.filter_by(aluno_id=id).delete()
+    ProvaLiberada.query.filter_by(aluno_id=id).delete()
+    ExercicioLiberado.query.filter_by(aluno_id=id).delete()
+    AtividadeLiberada.query.filter_by(aluno_id=id).delete()
+    EntregaAtividadeTentativa.query.filter_by(aluno_id=id).delete()
     EntregaAtividade.query.filter_by(aluno_id=id).delete()
     RespostaProva.query.filter_by(aluno_id=id).delete()
     RespostaExercicio.query.filter_by(aluno_id=id).delete()
@@ -297,6 +293,7 @@ def editar_aluno(id):
 def ficha_aluno(aluno_id):
     from models import RespostaProva, RespostaExercicio, Prova, Exercicio, LoginHistoricoAluno, ContratoAceite
     from services.notas_service import get_materias_do_curso, get_notas_map, get_boletim
+    from services.acesso_service import resumo_matricula
     aluno      = db.get_or_404(Aluno, aluno_id)
     matriculas = (
         Matricula.query
@@ -307,7 +304,7 @@ def ficha_aluno(aluno_id):
     for m in matriculas:
         curso        = db.session.get(Curso, m.curso_id)
         m.curso_nome = curso.nome if curso else "\u2014"
-        m.acesso_conteudo = _get_acesso(aluno_id, m.curso_id)
+        m.acesso_resumo = resumo_matricula(aluno_id, m.curso_id)
         # Notas finais lançadas (tabela Nota) por matrícula — mesma fonte do
         # boletim PDF, para fins de consistência entre ficha e boletim.
         m.notas_finais = get_boletim(aluno_id, m.curso_id)
@@ -496,7 +493,7 @@ def excluir_entrega_atividade(aluno_id, entrega_id):
 
 
 @aluno_bp.route("/aluno/<int:aluno_id>/liberar_acesso", methods=["POST"])
-@login_required
+@academico_required
 def liberar_acesso_conteudo(aluno_id):
     from flask import session as flask_session
     from models import Usuario
@@ -504,35 +501,41 @@ def liberar_acesso_conteudo(aluno_id):
     acao       = request.form.get("acao", "liberar")
     user       = db.session.get(Usuario, flask_session.get("usuario_id"))
     admin_nome = user.nome if user else "admin"
-    ok = _toggle_acesso(aluno_id, curso_id, acao, admin_nome)
-    if ok:
-        verbo = "liberado" if acao == "liberar" else "bloqueado"
-        flash(f"Acesso ao conte\u00fado {verbo}.", "sucesso")
+    resultado  = _toggle_acesso(aluno_id, curso_id, acao, admin_nome)
+    if resultado is not None and resultado.ok:
+        verbo = {
+            "liberar": "liberado",
+            "bloquear": "bloqueado",
+            "herdar": "restaurado à política padrão",
+        }.get(acao, "atualizado")
+        flash(
+            f"Acesso ao conteúdo {verbo} "
+            f"({resultado.aplicadas} alteração(ões)).",
+            "sucesso",
+        )
     else:
-        flash("Tabela de acesso n\u00e3o encontrada. Execute a migra\u00e7\u00e3o pendente.", "erro")
+        erros = (
+            resultado.erros
+            if resultado is not None and resultado.erros
+            else ["Não foi possível alterar o acesso ao conteúdo."]
+        )
+        for erro in erros:
+            flash(erro, "erro")
     return redirect(url_for("aluno.ficha_aluno", aluno_id=aluno_id))
 
 
 @aluno_bp.route("/excluir_matricula/<int:matricula_id>", methods=["POST"])
 @login_required
 def excluir_matricula(matricula_id):
+    from services.acesso_service import remover_liberacoes_curso
     m        = db.get_or_404(Matricula, matricula_id)
     aluno_id = m.aluno_id
     curso_id = m.curso_id
 
     Mensalidade.query.filter_by(aluno_id=aluno_id, curso_id=curso_id).delete()
-    try:
-        from models import MateriaLiberada
-        MateriaLiberada.query.filter_by(aluno_id=aluno_id, curso_id=curso_id).delete()
-    except Exception:
-        pass
-    try:
-        db.session.execute(
-            text("DELETE FROM acesso_conteudo_curso WHERE aluno_id = :aid AND curso_id = :cid"),
-            {"aid": aluno_id, "cid": curso_id}
-        )
-    except OperationalError:
-        db.session.rollback()
+    # Remove todas as liberações (matéria, prova, exercício e atividade)
+    # para não deixar linhas órfãs ao excluir a matrícula.
+    remover_liberacoes_curso(aluno_id, curso_id)
 
     db.session.delete(m)
     db.session.commit()

@@ -34,6 +34,13 @@ class Curso(db.Model):
     valor_total     = db.Column(db.Float, default=0)
     tipo            = db.Column(db.String(60))
     duracao         = db.Column(db.String(60))
+    # Sprint 3: política padrão do curso quando não há override explícito.
+    # ``manual`` (default) mantém o comportamento histórico (negado);
+    # ``aberta`` libera todo o conteúdo para matrícula ativa.
+    politica_acesso = db.Column(
+        db.String(20), nullable=False, default="manual",
+        server_default="manual",
+    )
     alunos          = db.relationship("Aluno",     back_populates="curso_rel", lazy=True)
     matriculas      = db.relationship("Matricula", backref="curso", lazy=True)
     materias        = db.relationship("Materia",   backref="curso", lazy=True)
@@ -154,6 +161,12 @@ class Aluno(db.Model):
         return m.curso if m else None
 
 
+# ─── Tabelas históricas de liberação (arquivo/rollback) ──────────────────────
+# A fonte de verdade a partir do Sprint 3 é ``Liberacao``. Estas classes
+# permanecem mapeadas apenas para que a migração consiga copiar os dados
+# antigos e para permitir downgrade. Nenhuma rota/serviço novo as consulta.
+
+
 class AcessoConteudoCurso(db.Model):
     __tablename__ = "acesso_conteudo_curso"
     __table_args__ = (
@@ -237,6 +250,58 @@ class AtividadeLiberada(db.Model):
     extra_tentativas = db.Column(db.Integer, default=0)
     aluno     = db.relationship("Aluno",     backref="atividades_liberadas", lazy=True)
     atividade = db.relationship("Atividade", backref="atv_liberacoes", lazy=True)
+
+
+class Liberacao(db.Model):
+    """Fonte única de liberações a partir do Sprint 3.
+
+    Substitui as tabelas ``acesso_conteudo_curso``, ``materias_liberadas``,
+    ``provas_liberadas``, ``exercicios_liberados`` e ``atividades_liberadas``
+    como fonte de verdade. As tabelas antigas permanecem apenas como
+    arquivo/rollback e são migradas por ``upgrade()``.
+
+    O escopo define o nível da árvore acadêmica:
+
+    * ``curso``      → ``referencia_id`` é o id do curso;
+    * ``materia``    → id da matéria;
+    * ``modulo``     → id do módulo;
+    * ``conteudo``   → id da aula;
+    * ``prova``      → id da prova;
+    * ``exercicio``  → id do exercício;
+    * ``atividade``  → id da atividade.
+
+    ``curso_id`` participa da chave porque a mesma matéria (e o mesmo
+    exercício) pode estar vinculada a mais de um curso.
+    """
+
+    __tablename__ = "liberacoes"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "aluno_id", "curso_id", "escopo", "referencia_id",
+            name="uq_liberacao_aluno_curso_escopo_ref",
+        ),
+        db.Index("ix_liberacoes_aluno", "aluno_id"),
+        db.Index("ix_liberacoes_curso", "curso_id"),
+        db.Index("ix_liberacoes_aluno_curso", "aluno_id", "curso_id"),
+        db.Index("ix_liberacoes_escopo_ref", "escopo", "referencia_id"),
+    )
+    id               = db.Column(db.Integer, primary_key=True)
+    aluno_id         = db.Column(
+        db.Integer, db.ForeignKey("alunos.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    curso_id         = db.Column(
+        db.Integer, db.ForeignKey("cursos.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    escopo           = db.Column(db.String(20), nullable=False)
+    referencia_id    = db.Column(db.Integer, nullable=False)
+    liberado         = db.Column(db.Integer, nullable=False, default=1)
+    extra_tentativas = db.Column(db.Integer, default=0)
+    liberado_por     = db.Column(db.String(120))
+    liberado_em      = db.Column(db.String(19))
+    aluno            = db.relationship("Aluno", backref="liberacoes", lazy=True)
+    curso            = db.relationship("Curso", backref="liberacoes", lazy=True)
 
 
 class Matricula(db.Model):
@@ -379,6 +444,38 @@ class Materia(db.Model):
                                  order_by="Exercicio.ordem")
 
 
+class Modulo(db.Model):
+    """Módulo de uma matéria (Sprint 3).
+
+    Antes o módulo era apenas o texto livre ``Conteudo.modulo``. A entidade
+    dá identidade ao agrupamento para que ele possa ser alvo de uma
+    liberação própria, sem depender do nome digitado.
+    """
+
+    __tablename__ = "modulos"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "materia_id", "nome", name="uq_modulo_materia_nome"
+        ),
+        db.Index("ix_modulos_materia_id", "materia_id"),
+    )
+    id         = db.Column(db.Integer, primary_key=True)
+    materia_id = db.Column(
+        db.Integer,
+        db.ForeignKey("materias.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    nome       = db.Column(db.String(120), nullable=False)
+    ordem      = db.Column(db.Integer, default=0, nullable=False)
+    ativo      = db.Column(db.Integer, default=1, nullable=False)
+    materia    = db.relationship("Materia", backref="modulos", lazy=True)
+    # A partir do Sprint 4 o módulo também agrupa avaliações. Os vínculos
+    # são opcionais para não quebrar avaliações antigas ou gerais do curso.
+    provas     = db.relationship("Prova", backref="modulo_obj", lazy=True)
+    exercicios = db.relationship("Exercicio", backref="modulo_obj", lazy=True)
+    atividades = db.relationship("Atividade", backref="modulo_obj", lazy=True)
+
+
 class CursoMateria(db.Model):
     __tablename__ = "cursos_materias"
     __table_args__ = (
@@ -396,11 +493,18 @@ class Conteudo(db.Model):
     id                 = db.Column(db.Integer, primary_key=True)
     titulo             = db.Column(db.String(200))
     materia_id         = db.Column(db.Integer, db.ForeignKey("materias.id"))
+    # ``modulo`` permanece por compatibilidade e como fallback histórico.
+    # A fonte da verdade a partir do Sprint 3 é ``modulo_id``.
     modulo             = db.Column(db.String(60))
+    modulo_id          = db.Column(
+        db.Integer, db.ForeignKey("modulos.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     arquivo            = db.Column(db.String(300))
     arquivo_public_id  = db.Column(db.String(500), nullable=True)  # Cloudinary public_id
     video              = db.Column(db.String(300))
     data               = db.Column(db.String(10))
+    modulo_obj         = db.relationship("Modulo", backref="conteudos", lazy=True)
 
 
 class Exercicio(db.Model):
@@ -408,9 +512,14 @@ class Exercicio(db.Model):
     __tablename__ = "exercicios"
     __table_args__ = (
         db.Index("ix_exercicios_materia_id", "materia_id"),
+        db.Index("ix_exercicios_modulo_id", "modulo_id"),
     )
     id                = db.Column(db.Integer, primary_key=True)
     materia_id        = db.Column(db.Integer, db.ForeignKey("materias.id"), nullable=False)
+    modulo_id         = db.Column(
+        db.Integer, db.ForeignKey("modulos.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     titulo            = db.Column(db.String(200), nullable=False)
     descricao         = db.Column(db.Text)
     arquivo           = db.Column(db.String(300))
@@ -558,11 +667,18 @@ class ProgressoAula(db.Model):
 
 class Atividade(db.Model):
     __tablename__ = "atividades"
+    __table_args__ = (
+        db.Index("ix_atividades_modulo_id", "modulo_id"),
+    )
     id         = db.Column(db.Integer, primary_key=True)
     titulo     = db.Column(db.String(200), nullable=False)
     descricao  = db.Column(db.Text)
     curso_id   = db.Column(db.Integer, db.ForeignKey("cursos.id"), nullable=False)
     materia_id = db.Column(db.Integer, db.ForeignKey("materias.id"), nullable=True)
+    modulo_id  = db.Column(
+        db.Integer, db.ForeignKey("modulos.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     ativa      = db.Column(db.Integer, default=1)
     criado_em  = db.Column(db.String(19))
     criado_por = db.Column(db.String(80))
@@ -602,17 +718,58 @@ class EntregaAtividade(db.Model):
     aluno        = db.relationship("Aluno", backref="entregas_atividade", lazy=True)
 
 
+class EntregaAtividadeTentativa(db.Model):
+    """Histórico imutável de cada envio de atividade (Sprint 3 / DT-25).
+
+    ``entregas_atividade`` continua guardando o estado atual (uma linha por
+    aluno/atividade). Esta tabela registra cada submissão, permitindo contar
+    reenvios e resolver o débito DT-25 sem alterar a leitura atual do admin.
+    """
+
+    __tablename__ = "entregas_atividade_tentativas"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "aluno_id", "atividade_id", "tentativa_num",
+            name="uq_entrega_atividade_tentativa",
+        ),
+        db.Index("ix_entrega_tent_aluno", "aluno_id"),
+        db.Index("ix_entrega_tent_atividade", "atividade_id"),
+    )
+    id           = db.Column(db.Integer, primary_key=True)
+    aluno_id     = db.Column(db.Integer, db.ForeignKey("alunos.id"), nullable=False)
+    atividade_id = db.Column(db.Integer, db.ForeignKey("atividades.id"), nullable=False)
+    tentativa_num = db.Column(db.Integer, nullable=False, default=1)
+    arquivo1     = db.Column(db.String(300))
+    arquivo2     = db.Column(db.String(300))
+    arquivo3     = db.Column(db.String(300))
+    entregue_em  = db.Column(db.String(19))
+    status       = db.Column(db.String(20), default="entregue")
+    nota         = db.Column(db.Float)
+    feedback     = db.Column(db.Text)
+    aluno        = db.relationship(
+        "Aluno", backref="entregas_atividade_tentativas", lazy=True
+    )
+    atividade    = db.relationship(
+        "Atividade", backref="entregas_tentativas", lazy=True
+    )
+
+
 class Prova(db.Model):
     __tablename__ = "provas"
     __table_args__ = (
         db.Index("ix_provas_curso_id",   "curso_id"),
         db.Index("ix_provas_materia_id", "materia_id"),
+        db.Index("ix_provas_modulo_id", "modulo_id"),
     )
     id           = db.Column(db.Integer, primary_key=True)
     titulo       = db.Column(db.String(200), nullable=False)
     descricao    = db.Column(db.Text)
     curso_id     = db.Column(db.Integer, db.ForeignKey("cursos.id"),   nullable=False)
     materia_id   = db.Column(db.Integer, db.ForeignKey("materias.id"), nullable=True)
+    modulo_id    = db.Column(
+        db.Integer, db.ForeignKey("modulos.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     tempo_limite = db.Column(db.Integer)
     tentativas   = db.Column(db.Integer, default=1)
     nota_minima  = db.Column(db.Float,   default=6.0)

@@ -9,7 +9,7 @@ from db import db
 from services.file_service import proxy_remote_file, serve_local_file
 from models import (
     Materia, Exercicio, ExercicioQuestao, ExercicioAlternativa,
-    RespostaExercicio, RespostaExercicioQuestao, ExercicioLiberado,
+    RespostaExercicio, RespostaExercicioQuestao,
     Curso, CursoMateria, Aluno
 )
 from security import login_required
@@ -92,6 +92,7 @@ def novo_exercicio():
         f = request.form
         titulo       = f.get("titulo", "").strip()
         materia_id   = f.get("materia_id", type=int)
+        modulo_id    = f.get("modulo_id", type=int) or None
         descricao    = f.get("descricao", "").strip() or None
         ordem        = f.get("ordem", 1, type=int)
         tentativas   = max(1, f.get("tentativas", 1, type=int))
@@ -101,6 +102,14 @@ def novo_exercicio():
 
         if not titulo or not materia_id:
             flash("Título e matéria são obrigatórios.", "erro")
+            return redirect("/exercicios/novo")
+
+        from services import acesso_service
+        modulo, erro = acesso_service.modulo_da_materia(
+            materia_id, modulo_id
+        )
+        if erro:
+            flash(erro, "erro")
             return redirect("/exercicios/novo")
 
         arquivo_url = None
@@ -114,7 +123,8 @@ def novo_exercicio():
                 return redirect("/exercicios/novo")
 
         ex = Exercicio(
-            materia_id=materia_id, titulo=titulo, descricao=descricao,
+            materia_id=materia_id, modulo_id=modulo.id if modulo else None,
+            titulo=titulo, descricao=descricao,
             arquivo=arquivo_url, arquivo_public_id=arquivo_pid,
             ordem=ordem, tentativas=tentativas,
             tempo_limite=tempo_limite, nota_minima=nota_minima, ativo=ativo,
@@ -146,6 +156,15 @@ def editar_exercicio(ex_id):
         ex.titulo       = f.get("titulo", ex.titulo).strip() or ex.titulo
         ex.descricao    = f.get("descricao", "").strip() or None
         ex.materia_id   = f.get("materia_id", type=int) or ex.materia_id
+        if "modulo_id" in f:
+            from services import acesso_service
+            modulo, erro = acesso_service.modulo_da_materia(
+                ex.materia_id, f.get("modulo_id", type=int) or None
+            )
+            if erro:
+                flash(erro, "erro")
+                return redirect("/exercicios")
+            ex.modulo_id = modulo.id if modulo else None
         ex.ordem        = f.get("ordem", ex.ordem, type=int)
         ex.tentativas   = max(1, f.get("tentativas", ex.tentativas or 1, type=int))
         ex.tempo_limite = f.get("tempo_limite", type=int) or None
@@ -197,7 +216,9 @@ def toggle_exercicio(ex_id):
 @exercicios_bp.route("/exercicios/<int:ex_id>/excluir", methods=["POST"])
 @login_required
 def excluir_exercicio(ex_id):
+    from services import acesso_service
     ex = db.get_or_404(Exercicio, ex_id)
+    acesso_service.remover_liberacoes_item("exercicio", ex_id)
 
     if ex.arquivo:
         if ex.arquivo_public_id:
@@ -494,25 +515,38 @@ def corrigir_tentativa_exercicio(ex_id, resp_id):
 @exercicios_bp.route("/exercicios/<int:ex_id>/extra-tentativas", methods=["POST"])
 @login_required
 def extra_tentativas_exercicio(ex_id):
-    db.get_or_404(Exercicio, ex_id)
+    from services import acesso_service
+
+    exercicio = db.get_or_404(Exercicio, ex_id)
     aluno_id = request.form.get("aluno_id", type=int)
     qtd      = request.form.get("qtd", 1, type=int)
     if not aluno_id:
         flash("Aluno não informado.", "erro")
         return redirect(f"/exercicios/{ex_id}/resultados")
-    lib = ExercicioLiberado.query.filter_by(aluno_id=aluno_id, exercicio_id=ex_id).first()
-    if lib:
-        lib.extra_tentativas = (lib.extra_tentativas or 0) + max(1, qtd)
-    else:
-        lib = ExercicioLiberado(
-            aluno_id=aluno_id, exercicio_id=ex_id, liberado=1,
-            liberado_por=session.get("usuario", ""),
-            liberado_em=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            extra_tentativas=max(1, qtd),
+
+    limite_atual = acesso_service.limite_tentativas(
+        aluno_id, "exercicio", ex_id
+    )
+    extras_atuais = max(
+        0, limite_atual - (exercicio.tentativas or 1)
+    )
+    registro = acesso_service.definir_extra_tentativas(
+        aluno_id, "exercicio", ex_id,
+        extras_atuais + max(1, qtd),
+        operador=session.get("usuario", ""),
+    )
+    if registro is None:
+        flash(
+            "O aluno não tem acesso efetivo a este exercício. "
+            "Libere-o antes de conceder tentativas extras.",
+            "erro",
         )
-        db.session.add(lib)
-    db.session.commit()
-    flash(f"{qtd} tentativa(s) extra(s) concedida(s).", "sucesso")
+    else:
+        flash(
+            f"{registro.extra_tentativas} tentativa(s) extra(s) "
+            "concedida(s) no total.",
+            "sucesso",
+        )
     return redirect(f"/exercicios/{ex_id}/resultados")
 
 
@@ -545,8 +579,17 @@ def criar_exercicio(materia_id):
     ordem        = request.form.get("ordem", 1, type=int)
     tentativas   = request.form.get("tentativas", 1, type=int)
     tempo_limite = request.form.get("tempo_limite", type=int)
+    modulo_id    = request.form.get("modulo_id", type=int) or None
     if not titulo:
         flash("Título é obrigatório.", "erro")
+        return redirect(f"/materias/{materia_id}/exercicios")
+
+    from services import acesso_service
+    modulo, erro = acesso_service.modulo_da_materia(
+        materia_id, modulo_id
+    )
+    if erro:
+        flash(erro, "erro")
         return redirect(f"/materias/{materia_id}/exercicios")
 
     arquivo_url = None
@@ -560,8 +603,8 @@ def criar_exercicio(materia_id):
             return redirect(f"/materias/{materia_id}/exercicios")
 
     ex = Exercicio(
-        materia_id=materia_id, titulo=titulo,
-        descricao=descricao or None,
+        materia_id=materia_id, modulo_id=modulo.id if modulo else None,
+        titulo=titulo, descricao=descricao or None,
         arquivo=arquivo_url, arquivo_public_id=arquivo_pid,
         ordem=ordem, tentativas=max(1, tentativas or 1),
         tempo_limite=tempo_limite or None, ativo=1,

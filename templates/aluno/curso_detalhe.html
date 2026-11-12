@@ -37,6 +37,13 @@ body{
   font-size:10px; font-weight:800; text-transform:uppercase;
   letter-spacing:1.5px; opacity:.4; margin:14px 0 6px;
 }
+.mat-modulo{
+  font-size:10px; font-weight:700; letter-spacing:.8px;
+  text-transform:uppercase; color:#7fd4e8; opacity:.9;
+  margin:8px 0 3px; padding:4px 8px;
+  background:rgba(0,180,219,.08); border-left:2px solid rgba(0,180,219,.45);
+  border-radius:0 6px 6px 0;
+}
 .aula-item{
   display:flex; align-items:center; gap:8px;
   padding:9px 10px; border-radius:10px; cursor:pointer;
@@ -272,6 +279,14 @@ body{
   padding:5px 14px; border-radius:999px; font-size:12px; font-weight:700;
   margin-top:12px;
 }
+.atv-reenvio{
+  margin-top:12px; padding-top:10px;
+  border-top:1px solid rgba(255,193,7,.18);
+}
+.atv-reenvio summary{
+  cursor:pointer; font-size:12px; font-weight:700; color:#ffc107;
+}
+.atv-reenvio summary span{ opacity:.55; font-weight:400; }
 .btn-entregar{
   display:inline-flex; align-items:center; gap:6px;
   background:rgba(255,193,7,.15); color:#ffc107;
@@ -315,7 +330,7 @@ body{
 
   {# ─────────────── TAB AULAS ───────────────────────────────── #}
   <div id="tab-aulas" class="tab-pane ativo">
-    {% if materias_liberadas %}
+    {% if materias_com_aula %}
     {% set total_c = conteudos|length %}
     {% set ns = namespace(conc=0) %}
     {% for c, prog in conteudos %}{% if prog and prog.concluido %}{% set ns.conc = ns.conc+1 %}{% endif %}{% endfor %}
@@ -324,11 +339,13 @@ body{
     <div class="portal">
       <!-- SIDEBAR -->
       <div class="sidebar">
-        {% for mat in materias_liberadas %}
+        {% for mat in materias_com_aula %}
           <div class="mat-titulo">{{ mat.nome }}</div>
-          {% set aulas_mat = conteudos_por_mat.get(mat.id, []) %}
-          {% if aulas_mat %}
-            {% for c, prog in aulas_mat %}
+          {% for modulo in modulos_por_mat.get(mat.id, []) %}
+            {% if modulo.nome %}
+            <div class="mat-modulo"><i class="fas fa-layer-group"></i> {{ modulo.nome }}</div>
+            {% endif %}
+            {% for c, prog in modulo.itens %}
             {# ── Detecta tipo de conteúdo: strip de query params (Cloudinary ?v=...) ── #}
             {% set arq_lower = c.arquivo.lower().rsplit('?', 1)[0] if c.arquivo else '' %}
             <div class="aula-item {% if prog and prog.concluido %}concluida{% endif %}"
@@ -344,9 +361,7 @@ body{
               {{ c.titulo }}
             </div>
             {% endfor %}
-          {% else %}
-            <div class="mat-sem-aula">Nenhuma aula cadastrada</div>
-          {% endif %}
+          {% endfor %}
         {% endfor %}
         {% if total_c > 0 %}
         <div class="progresso-barra">
@@ -389,6 +404,11 @@ body{
       </div>
     </div>
 
+    {% elif materias_liberadas %}
+    <div class="vazio">
+      <i class="fas fa-hourglass-half"></i>
+      Conte&uacute;do em prepara&ccedil;&atilde;o: as mat&eacute;rias liberadas ainda n&atilde;o t&ecirc;m aulas cadastradas.
+    </div>
     {% else %}
     <div class="vazio"><i class="fas fa-info-circle"></i> Nenhuma mat&eacute;ria dispon&iacute;vel no momento.</div>
     {% endif %}
@@ -397,7 +417,7 @@ body{
   {# ─────────────── TAB EXERCÍCIOS ────────────────────────────── #}
   <div id="tab-exercicios" class="tab-pane">
     {% if exercicios_por_mat %}
-      {% for mat in materias_liberadas %}
+      {% for mat in materias_com_exercicios %}
         {% set exs = exercicios_por_mat.get(mat.id, []) %}
         {% if exs %}
           <div class="ex-secao-titulo"><i class="fas fa-book"></i> {{ mat.nome }}</div>
@@ -463,7 +483,7 @@ body{
           <div class="prova-meta">
             {% if item.prova.materia %}{{ item.prova.materia.nome }} &nbsp;|&nbsp; {% endif %}
             {{ item.prova.total_questoes }} quest&otilde;es &nbsp;|&nbsp;
-            {{ item.tentativas_usadas }}/{{ item.prova.tentativas }} tentativa(s) usada(s)
+            {{ item.tentativas_usadas }}/{{ item.max_tentativas }} tentativa(s) usada(s)
           </div>
         </div>
         {% if item.pode_fazer %}
@@ -514,6 +534,48 @@ body{
               Nota: <strong style="color:#00ff9d">{{ '%.1f'|format(entrega.nota) }}</strong>
               {% if entrega.feedback %}&nbsp;&mdash;&nbsp;{{ entrega.feedback }}{% endif %}
             </div>
+          {% endif %}
+          {% if atv.pode_reenviar %}
+          <details class="atv-reenvio">
+            <summary>
+              <i class="fas fa-redo"></i> Reenviar atividade
+              <span>({{ atv.extra_tentativas }} tentativa(s) extra(s))</span>
+            </summary>
+            <form
+              method="POST"
+              action="/aluno/atividade/{{ atv.id }}/entregar"
+              enctype="multipart/form-data"
+              onsubmit="return validarEntrega(this)"
+            >
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <div class="upload-area">
+                <span class="upload-label"><i class="fas fa-paperclip"></i> Novo envio (m&aacute;x. 3) &mdash; somente PDF ou Excel</span>
+                <div class="upload-grid">
+                  <div class="file-input-wrap">
+                    <label for="arq1r_{{ atv.id }}">Arquivo 1 <span style="color:#ffc107">*</span></label>
+                    <input
+                      type="file"
+                      id="arq1r_{{ atv.id }}"
+                      name="arquivo1"
+                      accept=".pdf,.xlsx,.xls"
+                      required
+                    >
+                  </div>
+                  <div class="file-input-wrap">
+                    <label for="arq2r_{{ atv.id }}">Arquivo 2 (opcional)</label>
+                    <input type="file" id="arq2r_{{ atv.id }}" name="arquivo2" accept=".pdf,.xlsx,.xls">
+                  </div>
+                  <div class="file-input-wrap">
+                    <label for="arq3r_{{ atv.id }}">Arquivo 3 (opcional)</label>
+                    <input type="file" id="arq3r_{{ atv.id }}" name="arquivo3" accept=".pdf,.xlsx,.xls">
+                  </div>
+                </div>
+              </div>
+              <button type="submit" class="btn-entregar">
+                <i class="fas fa-paper-plane"></i> Reenviar Atividade
+              </button>
+            </form>
+          </details>
           {% endif %}
         {% else %}
           <form
@@ -686,6 +748,20 @@ function ocultarPDF(){
   if(expandido) toggleExpandir();
 }
 
+function mostrarErroApostila(id){
+  ocultarPDF();
+  const area = document.getElementById('conteudoAula');
+  area.innerHTML = `
+    <div class="aula-erro">
+      <i class="fas fa-file-circle-exclamation"></i>
+      <strong>Não foi possível exibir esta apostila.</strong>
+      <span>O arquivo pode estar temporariamente indisponível. Tente novamente.</span>
+      <button type="button" class="btn-concluir" onclick="carregarPDF('${id}').catch(function(){ mostrarErroApostila('${id}') })">
+        <i class="fas fa-rotate-right"></i> Tentar novamente
+      </button>
+    </div>`;
+}
+
 function abrirAula(el){
   const tipo=el.dataset.tipo, video=el.dataset.video||'',
         titulo=el.dataset.titulo||'Aula', id=el.dataset.id, conc=el.dataset.concluido;
@@ -696,7 +772,7 @@ function abrirAula(el){
   el.classList.add('ativa');
   ocultarPDF(); area.innerHTML='';
   if(tipo==='pdf'){
-    carregarPDF(id);
+    carregarPDF(id).catch(function(){ mostrarErroApostila(id); });
   } else if(tipo==='video'||(tipo!=='pdf'&&video)){
     if(/\.(mp4|webm|ogg)$/i.test(video)){
       area.innerHTML=`<video class="video-frame" controls style="background:#000" oncontextmenu="return false">
@@ -706,14 +782,10 @@ function abrirAula(el){
         allowfullscreen allow="autoplay;encrypted-media"></iframe>`;
     }
   } else if(tipo==='arquivo'){
-    // Tenta abrir com PDF.js primeiro (pode ser PDF que nao foi detectado
-    // pela extensao — ex: URL do Cloudinary sem .pdf explicito).
-    carregarPDF(id).catch(function(){
-      // Fallback: se nao for PDF, mostra botao de download
-      ocultarPDF();
-      area.innerHTML=`<p><a href="/aluno/arquivo/${id}" target="_blank" class="btn-concluir">
-        <i class="fas fa-file-download"></i> Baixar arquivo</a></p>`;
-    });
+    // Tenta abrir com PDF.js (pode ser PDF sem extensão explícita, como
+    // URLs antigas do Cloudinary). Se não for PDF, não oferece download:
+    // o requisito do portal é exibir a apostila inline.
+    carregarPDF(id).catch(function(){ mostrarErroApostila(id); });
   } else {
     area.innerHTML='<p style="opacity:.4">Nenhum conte\u00fado para esta aula.</p>';
   }

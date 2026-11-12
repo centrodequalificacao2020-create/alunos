@@ -49,11 +49,25 @@ def nova_prova():
             flash("T\u00edtulo \u00e9 obrigat\u00f3rio.", "erro")
             return redirect("/provas/nova")
 
+        curso_id   = int(f.get("curso_id"))
+        materia_id = int(f.get("materia_id")) if f.get("materia_id") else None
+        modulo_id  = f.get("modulo_id", type=int) or None
+        from services import acesso_service
+        modulo, erro = acesso_service.modulo_de_avaliacao(
+            curso_id, materia_id, modulo_id
+        )
+        if erro:
+            flash(erro, "erro")
+            return redirect("/provas/nova")
+        if modulo is not None and not materia_id:
+            materia_id = modulo.materia_id
+
         prova = Prova(
             titulo       = titulo,
             descricao    = f.get("descricao", "").strip() or None,
-            curso_id     = int(f.get("curso_id")),
-            materia_id   = int(f.get("materia_id")) if f.get("materia_id") else None,
+            curso_id     = curso_id,
+            materia_id   = materia_id,
+            modulo_id    = modulo.id if modulo else None,
             tempo_limite = int(f.get("tempo_limite")) if f.get("tempo_limite") else None,
             tentativas   = int(f.get("tentativas", 1)),
             nota_minima  = float(f.get("nota_minima", 6.0)),
@@ -81,10 +95,24 @@ def editar_prova(id):
 
     if request.method == "POST":
         f = request.form
+        curso_id   = int(f.get("curso_id"))
+        materia_id = int(f.get("materia_id")) if f.get("materia_id") else None
+        modulo_id  = f.get("modulo_id", type=int) or None
+        from services import acesso_service
+        modulo, erro = acesso_service.modulo_de_avaliacao(
+            curso_id, materia_id, modulo_id
+        )
+        if erro:
+            flash(erro, "erro")
+            return redirect(f"/provas/{id}/editar")
+        if modulo is not None and not materia_id:
+            materia_id = modulo.materia_id
+
         prova.titulo       = f.get("titulo", "").strip() or prova.titulo
         prova.descricao    = f.get("descricao", "").strip() or None
-        prova.curso_id     = int(f.get("curso_id"))
-        prova.materia_id   = int(f.get("materia_id")) if f.get("materia_id") else None
+        prova.curso_id     = curso_id
+        prova.materia_id   = materia_id
+        prova.modulo_id    = modulo.id if modulo else None
         prova.tempo_limite = int(f.get("tempo_limite")) if f.get("tempo_limite") else None
         prova.tentativas   = int(f.get("tentativas", 1))
         prova.nota_minima  = float(f.get("nota_minima", 6.0))
@@ -104,8 +132,9 @@ def editar_prova(id):
 def excluir_prova(id):
     from models import (
         Prova, Questao, Alternativa,
-        RespostaProva, RespostaQuestao, ProvaLiberada,
+        RespostaProva, RespostaQuestao,
     )
+    from services import acesso_service
     prova = db.get_or_404(Prova, id)
 
     # 1. IDs das questoes desta prova
@@ -129,8 +158,8 @@ def excluir_prova(id):
             RespostaProva.id.in_(resp_prova_ids)
         ).delete(synchronize_session=False)
 
-    # 5. ProvaLiberada (cascade no modelo, mas garantimos explicitamente)
-    ProvaLiberada.query.filter_by(prova_id=id).delete(synchronize_session=False)
+    # 5. Liberações da prova (tabela única do Sprint 3)
+    acesso_service.remover_liberacoes_item("prova", id)
 
     # 6. Alternativas de todas as questoes
     if questao_ids:

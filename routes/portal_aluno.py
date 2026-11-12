@@ -1,5 +1,6 @@
 import os
 import hashlib
+from collections import OrderedDict
 from datetime import date, datetime
 from flask import Blueprint, render_template, request, redirect, session, flash, abort, Response, current_app, send_file, jsonify
 from models import (
@@ -16,6 +17,7 @@ from sqlalchemy.orm import joinedload
 from services.pdf_service import gerar_declaracao_matricula
 from services.notas_service import calcular_nota_escala
 from services.file_service import serve_local_file, proxy_remote_file
+from services import acesso_service
 
 portal_aluno_bp = Blueprint("portal_aluno", __name__)
 
@@ -69,43 +71,17 @@ def _matricula_ativa(aluno_id):
     )
 
 
-def _ids_materias_liberadas(aluno_id, curso_id):
-    """Retorna set de materia_id liberados para o aluno neste curso."""
-    from models import MateriaLiberada
-    return {
-        ml.materia_id
-        for ml in MateriaLiberada.query.filter_by(
-            aluno_id=aluno_id, curso_id=curso_id, liberado=1
-        ).all()
-    }
-
-
 def _curso_tem_acesso(aluno_id, curso_id):
-    # A liberação é granular por matéria. O acesso ao curso é concedido
-    # somente se houver ao menos UMA matéria explicitamente liberada
-    # (liberado=1). Registros com liberado=0 (bloqueio explícito) ou a
-    # ausência total de registros NÃO liberam o conteúdo.
-    return len(_ids_materias_liberadas(aluno_id, curso_id)) > 0
+    # O curso é acessível quando qualquer recurso efetivo está liberado.
+    # A regra de herança fica centralizada no acesso_service.
+    from services.acesso_service import curso_tem_acesso
+    return curso_tem_acesso(aluno_id, curso_id)
 
 
 def _aluno_pode_acessar_conteudo(aluno_id, conteudo):
-    matriculas = _matriculas_ativas(aluno_id)
-    for mat in matriculas:
-        if not _curso_tem_acesso(aluno_id, mat.curso_id):
-            continue
-        vinculo = (
-            db.session.query(CursoMateria)
-            .filter(
-                CursoMateria.materia_id == conteudo.materia_id,
-                CursoMateria.curso_id   == mat.curso_id,
-            ).first()
-        )
-        if vinculo:
-            ids_lib = _ids_materias_liberadas(aluno_id, mat.curso_id)
-            # Liberação granular: só acessa se a matéria foi explicitamente liberada
-            if conteudo.materia_id in ids_lib:
-                return True
-    return False
+    """Autoriza uma aula pela camada única de acesso (herança incluída)."""
+    from services.acesso_service import pode_acessar_conteudo
+    return pode_acessar_conteudo(aluno_id, conteudo.id)
 
 
 def _parse_vencimento(vencimento):
@@ -758,41 +734,101 @@ def curso_detalhe(curso_id):
     if not matricula:
         abort(403)
 
-    if not _curso_tem_acesso(aluno.id, curso_id):
+    curso = db.get_or_404(Curso, curso_id)
+    acesso = acesso_service.resolver_acesso(aluno.id, curso_id)
+    if not acesso.tem_acesso:
         flash("O acesso ao conteúdo deste curso ainda não foi liberado. "
               "Entre em contato com a secretaria.", "aviso")
         return redirect("/aluno/cursos")
 
-    curso = db.get_or_404(Curso, curso_id)
+    # Uma matéria aparece no portal quando ela própria está liberada ou
+    # quando algum filho (aula, módulo, prova, exercício ou atividade)
+    # está acessível. Sem isso, liberar apenas um módulo deixaria a
+    # matéria invisível e o aluno não veria a aula liberada.
+    ids_materias_com_acesso = {
+        materia.id for materia in acesso.materias_lista
+        if acesso.decisao("materia", materia.id).permitido
+    }
+    listas_por_tipo = {
+        "conteudo": acesso.conteudos_lista,
+        "prova": acesso.provas_lista,
+        "exercicio": acesso.exercicios_lista,
+        "atividade": acesso.atividades_lista,
+    }
+    for tipo, mapa in (
+        ("conteudo", acesso.conteudos),
+        ("prova", acesso.provas),
+        ("exercicio", acesso.exercicios),
+        ("atividade", acesso.atividades),
+    ):
+        itens_por_id = {
+            obj.id: obj for obj in listas_por_tipo[tipo]
+        }
+        for item_id, decisao in mapa.items():
+            if not decisao.permitido:
+                continue
+            materia_id = getattr(
+                itens_por_id.get(item_id), "materia_id", None
+            )
+            if materia_id:
+                ids_materias_com_acesso.add(materia_id)
 
-    ids_mat_lib = _ids_materias_liberadas(aluno.id, curso_id)
-    materias_do_curso = (
-        db.session.query(Materia)
-        .join(CursoMateria, CursoMateria.materia_id == Materia.id)
-        .filter(CursoMateria.curso_id == curso_id, Materia.ativa == 1)
-        .order_by(Materia.nome).all()
-    )
-    # Mostra apenas matérias explicitamente liberadas (liberado=1).
-    # O acesso ao curso já foi validado por _curso_tem_acesso acima,
-    # que exige ao menos uma matéria liberada.
-    materias_liberadas = [m for m in materias_do_curso if m.id in ids_mat_lib]
+    materias_liberadas = [
+        materia for materia in acesso.materias_lista
+        if materia.id in ids_materias_com_acesso
+    ]
 
-    ids_materias_visiveis = {m.id for m in materias_liberadas}
-    conteudos_raw = (
-        db.session.query(Conteudo, ProgressoAula)
-        .outerjoin(
-            ProgressoAula,
-            (ProgressoAula.conteudo_id == Conteudo.id) &
-            (ProgressoAula.aluno_id    == aluno.id)
-        )
-        .filter(Conteudo.materia_id.in_(ids_materias_visiveis))
-        .order_by(Conteudo.data)
-        .all()
-    ) if ids_materias_visiveis else []
+    # Aulas efetivamente acessíveis. O filtro por aula permite que um
+    # bloqueio explícito no futuro não vaze pela liberação da matéria.
+    conteudos_permitidos = [
+        conteudo for conteudo in acesso.conteudos_lista
+        if acesso.decisao("conteudo", conteudo.id).permitido
+    ]
+    progressos = {}
+    if conteudos_permitidos:
+        progressos = {
+            p.conteudo_id: p
+            for p in ProgressoAula.query.filter(
+                ProgressoAula.aluno_id == aluno.id,
+                ProgressoAula.conteudo_id.in_(
+                    [c.id for c in conteudos_permitidos]
+                ),
+            ).all()
+        }
 
     conteudos_por_mat = {}
-    for c, prog in conteudos_raw:
-        conteudos_por_mat.setdefault(c.materia_id, []).append((c, prog))
+    for c in conteudos_permitidos:
+        conteudos_por_mat.setdefault(c.materia_id, []).append(
+            (c, progressos.get(c.id))
+        )
+
+    # Agrupamento visual por módulo. A partir do Sprint 3 ``modulo_id`` é a
+    # fonte da verdade; aulas legadas sem vínculo caem em "Sem módulo".
+    modulos_por_mat = {}
+    for mat in materias_liberadas:
+        modulos = OrderedDict()
+        for c, prog in conteudos_por_mat.get(mat.id, []):
+            modulo_obj = c.modulo_obj
+            if (
+                c.modulo_id
+                and modulo_obj is not None
+                and modulo_obj.materia_id == mat.id
+            ):
+                chave = ("modulo", c.modulo_id)
+                nome = modulo_obj.nome
+            else:
+                chave = ("legacy", c.modulo or "Sem módulo")
+                nome = c.modulo or "Sem módulo"
+            if chave not in modulos:
+                modulos[chave] = {"nome": nome, "itens": []}
+            modulos[chave]["itens"].append((c, prog))
+        modulos_por_mat[mat.id] = list(modulos.values())
+
+    # Matérias sem aula não entram na aba Aulas — o aluno veria uma seção
+    # vazia logo depois de o admin liberar a matéria.
+    materias_com_aula = [
+        m for m in materias_liberadas if conteudos_por_mat.get(m.id)
+    ]
 
     conteudos = []
     for mat in materias_liberadas:
@@ -801,32 +837,22 @@ def curso_detalhe(curso_id):
 
     exercicios_por_mat = {}
     try:
-        from models import Exercicio, ExercicioLiberado, RespostaExercicio
-        ids_ex_lib = {
-            el.exercicio_id: el
-            for el in ExercicioLiberado.query.filter_by(aluno_id=aluno.id, liberado=1).all()
-        }
+        from models import RespostaExercicio
+
+        exercicios_permitidos = [
+            exercicio for exercicio in acesso.exercicios_lista
+            if acesso.decisao("exercicio", exercicio.id).permitido
+        ]
+        ids_exercicios = [exercicio.id for exercicio in exercicios_permitidos]
+
         # Busca única das tentativas para evitar N+1 e obter a última por exercício
-        exs_por_mat = {}
-        for mat in materias_liberadas:
-            exs = Exercicio.query.filter_by(materia_id=mat.id, ativo=1).order_by(Exercicio.ordem).all()
-            if exs:
-                exs_por_mat[mat.id] = exs
-
-        ids_exs_liberados = {
-            ex.id
-            for exs in exs_por_mat.values()
-            for ex in exs
-            if ex.id in ids_ex_lib
-        }
-
         ultima_por_ex, contagem_por_ex = {}, {}
-        if ids_exs_liberados:
+        if ids_exercicios:
             respostas = (
                 RespostaExercicio.query
                 .filter(
-                    RespostaExercicio.aluno_id     == aluno.id,
-                    RespostaExercicio.exercicio_id.in_(ids_exs_liberados),
+                    RespostaExercicio.aluno_id == aluno.id,
+                    RespostaExercicio.exercicio_id.in_(ids_exercicios),
                 )
                 .order_by(RespostaExercicio.tentativa_num.desc(), RespostaExercicio.id.desc())
                 .all()
@@ -836,38 +862,34 @@ def curso_detalhe(curso_id):
                     ultima_por_ex[r.exercicio_id] = r  # maior tentativa = última
                 contagem_por_ex[r.exercicio_id] = contagem_por_ex.get(r.exercicio_id, 0) + 1
 
-        for mat in materias_liberadas:
-            exs_mat = []
-            for ex in exs_por_mat.get(mat.id, []):
-                lib = ids_ex_lib.get(ex.id)
-                if not lib:
-                    continue
-                usadas   = contagem_por_ex.get(ex.id, 0)
-                max_tent = (ex.tentativas or 1) + (lib.extra_tentativas or 0)
-                exs_mat.append({
-                    "exercicio":         ex,
-                    "tentativas_usadas": usadas,
-                    "max_tentativas":    max_tent,
-                    "pode_fazer":        usadas < max_tent,
-                    "ultima":            ultima_por_ex.get(ex.id),
-                })
-            if exs_mat:
-                exercicios_por_mat[mat.id] = exs_mat
+        for ex in exercicios_permitidos:
+            decisao = acesso.decisao("exercicio", ex.id)
+            usadas = contagem_por_ex.get(ex.id, 0)
+            max_tent = (ex.tentativas or 1) + decisao.extra_tentativas
+            exercicios_por_mat.setdefault(ex.materia_id, []).append({
+                "exercicio":         ex,
+                "tentativas_usadas": usadas,
+                "max_tentativas":    max_tent,
+                "pode_fazer":        usadas < max_tent,
+                "ultima":            ultima_por_ex.get(ex.id),
+            })
     except OperationalError as e:
         flash(f"Erro ao carregar exercícios: {e}. Execute a migração pendente.", "erro")
 
+    materias_com_exercicios = [
+        materia for materia in acesso.materias_lista
+        if exercicios_por_mat.get(materia.id)
+    ]
+
     provas = []
     try:
-        from models import Prova, ProvaLiberada, RespostaProva
-        ids_provas_lib = {
-            pl.prova_id
-            for pl in ProvaLiberada.query.filter_by(aluno_id=aluno.id, liberado=1).all()
-        }
-        provas_lib = [
-            p for p in Prova.query.filter_by(curso_id=curso_id, ativa=1).all()
-            if p.id in ids_provas_lib
+        from models import RespostaProva
+
+        provas_permitidas = [
+            prova for prova in acesso.provas_lista
+            if acesso.decisao("prova", prova.id).permitido
         ]
-        ids_provas = {p.id for p in provas_lib}
+        ids_provas = [prova.id for prova in provas_permitidas]
 
         # Busca única das tentativas para evitar N+1 e obter a última por prova
         ultima_por_prova, contagem_por_prova = {}, {}
@@ -886,12 +908,15 @@ def curso_detalhe(curso_id):
                     ultima_por_prova[r.prova_id] = r  # maior tentativa = última
                 contagem_por_prova[r.prova_id] = contagem_por_prova.get(r.prova_id, 0) + 1
 
-        for p in provas_lib:
+        for p in provas_permitidas:
+            decisao = acesso.decisao("prova", p.id)
             usadas = contagem_por_prova.get(p.id, 0)
+            max_tent = (p.tentativas or 1) + decisao.extra_tentativas
             provas.append({
                 "prova":             p,
                 "tentativas_usadas": usadas,
-                "pode_fazer":        usadas < (p.tentativas or 1),
+                "max_tentativas":    max_tent,
+                "pode_fazer":        usadas < max_tent,
                 "ultima":            ultima_por_prova.get(p.id),
             })
     except Exception as e:
@@ -903,24 +928,62 @@ def curso_detalhe(curso_id):
     atividades   = []
     entregas_map = {}
     try:
-        from models import Atividade, EntregaAtividade, AtividadeLiberada
-        ids_atv_lib = {
-            al.atividade_id
-            for al in AtividadeLiberada.query.filter_by(aluno_id=aluno.id, liberado=1).all()
-        }
-        atividades = [
-            a for a in (
-                Atividade.query
-                .options(joinedload(Atividade.questoes))
-                .filter_by(curso_id=curso_id, ativa=1)
-                .all()
-            )
-            if a.id in ids_atv_lib
+        from models import (
+            Atividade, EntregaAtividade, EntregaAtividadeTentativa,
+        )
+
+        atividades_permitidas = [
+            atividade for atividade in acesso.atividades_lista
+            if acesso.decisao("atividade", atividade.id).permitido
         ]
+        ids_atividades = [atividade.id for atividade in atividades_permitidas]
+        atividades = (
+            Atividade.query
+            .options(joinedload(Atividade.questoes))
+            .filter(Atividade.id.in_(ids_atividades))
+            .all()
+        ) if ids_atividades else []
         entregas_map = {
             e.atividade_id: e
             for e in EntregaAtividade.query.filter_by(aluno_id=aluno.id).all()
         }
+        tentativas_por_atv = {}
+        if ids_atividades:
+            tentativas_por_atv = {
+                atividade_id: int(ultima or 0)
+                for atividade_id, ultima in (
+                    db.session.query(
+                        EntregaAtividadeTentativa.atividade_id,
+                        db.func.max(
+                            EntregaAtividadeTentativa.tentativa_num
+                        ),
+                    )
+                    .filter(
+                        EntregaAtividadeTentativa.aluno_id == aluno.id,
+                        EntregaAtividadeTentativa.atividade_id.in_(
+                            ids_atividades
+                        ),
+                    )
+                    .group_by(EntregaAtividadeTentativa.atividade_id)
+                    .all()
+                )
+            }
+        for atividade in atividades:
+            decisao_atividade = acesso.decisao("atividade", atividade.id)
+            atividade.extra_tentativas = decisao_atividade.extra_tentativas
+            entrega = entregas_map.get(atividade.id)
+            usadas = tentativas_por_atv.get(atividade.id, 0)
+            if usadas == 0 and entrega:
+                # Entrega legada anterior ao histórico.
+                usadas = 1
+            limite = 1 + decisao_atividade.extra_tentativas
+            atividade.tentativas_usadas = usadas
+            atividade.max_tentativas = limite
+            atividade.pode_reenviar = bool(
+                entrega
+                and (entrega.status or "entregue") in ("entregue", "corrigida")
+                and usadas < limite
+            )
     except Exception as e:
         current_app.logger.error(
             f"[curso_detalhe] Erro ao carregar atividades para aluno_id={aluno.id} "
@@ -936,6 +999,9 @@ def curso_detalhe(curso_id):
         aluno                = aluno,
         curso                = curso,
         materias_liberadas   = materias_liberadas,
+        materias_com_aula    = materias_com_aula,
+        modulos_por_mat      = modulos_por_mat,
+        materias_com_exercicios = materias_com_exercicios,
         conteudos            = conteudos,
         conteudos_por_mat    = conteudos_por_mat,
         exercicios_por_mat   = exercicios_por_mat,
@@ -950,7 +1016,7 @@ def curso_detalhe(curso_id):
 @portal_aluno_bp.route("/exercicio/<int:ex_id>")
 @aluno_login_required
 def realizar_exercicio(ex_id):
-    from models import Exercicio, ExercicioLiberado, RespostaExercicio
+    from models import Exercicio, RespostaExercicio
     aluno_id = session["aluno_id"]
     aluno    = db.get_or_404(Aluno, aluno_id)
     redir = verificar_contrato(aluno)
@@ -958,15 +1024,16 @@ def realizar_exercicio(ex_id):
         return redir
 
     ex = db.get_or_404(Exercicio, ex_id)
-    lib = ExercicioLiberado.query.filter_by(
-        aluno_id=aluno_id, exercicio_id=ex_id, liberado=1
-    ).first()
-    if not lib:
+    if not acesso_service.pode_realizar_avaliacao(
+        aluno_id, "exercicio", ex_id
+    ):
         flash("Este exercício não está liberado para você.", "erro")
         return redirect("/aluno/cursos")
 
     usadas   = RespostaExercicio.query.filter_by(exercicio_id=ex_id, aluno_id=aluno_id).count()
-    max_tent = (ex.tentativas or 1) + (lib.extra_tentativas or 0)
+    max_tent = acesso_service.limite_tentativas(
+        aluno_id, "exercicio", ex_id
+    )
     if usadas >= max_tent:
         flash("Você já esgotou todas as tentativas neste exercício.", "erro")
         return redirect("/aluno/cursos")
@@ -991,7 +1058,7 @@ def realizar_exercicio(ex_id):
 @aluno_login_required
 def responder_exercicio(ex_id):
     from models import (
-        Exercicio, ExercicioLiberado, RespostaExercicio,
+        Exercicio, RespostaExercicio,
         ExercicioAlternativa, RespostaExercicioQuestao,
     )
     aluno_id = session["aluno_id"]
@@ -1001,13 +1068,14 @@ def responder_exercicio(ex_id):
         return redir
 
     ex = db.get_or_404(Exercicio, ex_id)
-    lib = ExercicioLiberado.query.filter_by(
-        aluno_id=aluno_id, exercicio_id=ex_id, liberado=1
-    ).first()
-    if not lib:
+    if not acesso_service.pode_realizar_avaliacao(
+        aluno_id, "exercicio", ex_id
+    ):
         abort(403)
 
-    max_tent = (ex.tentativas or 1) + (lib.extra_tentativas or 0)
+    max_tent = acesso_service.limite_tentativas(
+        aluno_id, "exercicio", ex_id
+    )
 
     # ── Proteção contra race condition em SQLite ───────────────────────
     # SQLite serializa todas as escritas. Dentro de um savepoint aninhado,
@@ -1218,13 +1286,13 @@ def arquivo_exercicio_aluno(ex_id):
 
     Validação de acesso (IDOR):
         1. O aluno precisa estar na sessão.
-        2. O exercício precisa estar liberado (ExercicioLiberado.liberado=1).
-        3. O aluno precisa ter matrícula ativa num curso que contenha a
-           matéria à qual o exercício pertence.
+        2. O exercício precisa estar efetivamente acessível (herança de
+           curso/matéria ou liberação explícita).
+        3. A camada única de acesso já valida a matrícula ativa.
 
     Retorna Response com Content-Disposition: inline compatível com PDF.js.
     """
-    from models import Exercicio, ExercicioLiberado, CursoMateria
+    from models import Exercicio
 
     aluno_id = session["aluno_id"]
 
@@ -1236,20 +1304,9 @@ def arquivo_exercicio_aluno(ex_id):
 
         ex = db.get_or_404(Exercicio, ex_id)
 
-        # Verifica liberação do exercício para este aluno
-        lib = ExercicioLiberado.query.filter_by(
-            aluno_id=aluno_id, exercicio_id=ex_id, liberado=1
-        ).first()
-        if not lib:
-            abort(403)
-
-        # Verifica vínculo matéria↔curso ativo (BOLA/IDOR)
-        ids_cursos_ativos = {m.curso_id for m in _matriculas_ativas(aluno_id)}
-        vinculo = CursoMateria.query.filter(
-            CursoMateria.materia_id == ex.materia_id,
-            CursoMateria.curso_id.in_(ids_cursos_ativos),
-        ).first()
-        if not vinculo:
+        if not acesso_service.pode_realizar_avaliacao(
+            aluno_id, "exercicio", ex_id
+        ):
             abort(403)
 
         if not ex.arquivo:
@@ -1368,6 +1425,9 @@ def concluir_aula(conteudo_id):
 
     conteudo = db.get_or_404(Conteudo, conteudo_id)
 
+    if not acesso_service.pode_acessar_conteudo(aluno_id, conteudo_id):
+        abort(403)
+
     if not curso_id:
         ids_cursos_ativos = {
             m.curso_id for m in _matriculas_ativas(aluno_id)
@@ -1406,8 +1466,32 @@ def entregar_atividade(atividade_id):
         return redir
 
     try:
-        from models import Atividade, EntregaAtividade
+        from models import Atividade, EntregaAtividade, EntregaAtividadeTentativa
         atividade = db.get_or_404(Atividade, atividade_id)
+
+        # Autorização única: matrícula ativa + herança curso/matéria/item.
+        if not acesso_service.pode_realizar_avaliacao(
+            aluno.id, "atividade", atividade_id
+        ):
+            flash("Esta atividade não está liberada para você.", "erro")
+            return redirect("/aluno/cursos")
+
+        entrega_existente = EntregaAtividade.query.filter_by(
+            aluno_id=aluno.id, atividade_id=atividade_id
+        ).first()
+        if (
+            entrega_existente
+            and (entrega_existente.status or "entregue") in ("entregue", "corrigida")
+            and acesso_service.tentativas_disponiveis(
+                aluno.id, "atividade", atividade_id
+            ) <= 0
+        ):
+            flash(
+                "Você já entregou esta atividade. "
+                "Solicite tentativas extras à secretaria para reenviar.",
+                "erro",
+            )
+            return redirect(f"/aluno/cursos/{atividade.curso_id}")
 
         arquivo1 = request.files.get("arquivo1")
         if not arquivo1 or not arquivo1.filename:
@@ -1446,6 +1530,19 @@ def entregar_atividade(atividade_id):
             )
             db.session.add(entrega)
 
+        ultima_tentativa = db.session.query(
+            db.func.max(EntregaAtividadeTentativa.tentativa_num)
+        ).filter_by(
+            aluno_id=aluno.id, atividade_id=atividade_id
+        ).scalar()
+        if ultima_tentativa:
+            tentativa_num = int(ultima_tentativa) + 1
+        elif entrega_existente:
+            # Entrega legada sem histórico: ela ocupa a tentativa 1.
+            tentativa_num = 2
+        else:
+            tentativa_num = 1
+
         from services.storage_service import upload_arquivo
         for idx, campo in enumerate(["arquivo1", "arquivo2", "arquivo3"], 1):
             f = request.files.get(campo)
@@ -1464,6 +1561,19 @@ def entregar_atividade(atividade_id):
                     return redirect(f"/aluno/cursos/{atividade.curso_id}")
 
         entrega.status = "entregue"
+        entrega.nota = None
+        entrega.feedback = None
+        entrega.entregue_em = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        db.session.add(EntregaAtividadeTentativa(
+            aluno_id=aluno.id,
+            atividade_id=atividade_id,
+            tentativa_num=tentativa_num,
+            arquivo1=entrega.arquivo1,
+            arquivo2=entrega.arquivo2,
+            arquivo3=entrega.arquivo3,
+            entregue_em=entrega.entregue_em,
+            status="entregue",
+        ))
         db.session.commit()
         flash("Atividade entregue com sucesso!", "sucesso")
         return redirect(f"/aluno/cursos/{atividade.curso_id}")

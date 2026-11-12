@@ -66,6 +66,19 @@ textarea{ resize:vertical; }
         </select>
       </div>
 
+      <div>
+        <label class="form-label">Módulo (opcional)</label>
+        <select name="modulo_id" id="sel-modulo">
+          <option value="">— Sem módulo —</option>
+          {% for m in materias %}
+            {% for mod in m.modulos if mod.ativo %}
+            <option value="{{ mod.id }}" data-materia="{{ m.id }}"
+              {{ 'selected' if atv.modulo_id == mod.id }}>{{ mod.nome }} — {{ m.nome }}</option>
+            {% endfor %}
+          {% endfor %}
+        </select>
+      </div>
+
       <div class="form-grid-full">
         <label class="form-label">Descrição / instruções</label>
         <textarea name="descricao" rows="2">{{ atv.descricao or '' }}</textarea>
@@ -107,7 +120,26 @@ document.getElementById('sel-curso').addEventListener('change', function(){
     opt.style.display = (!cursoId || parseInt(opt.dataset.curso)===cursoId) ? '' : 'none';
   });
   sel.value = '';
+  filtrarModulos();
 });
+
+function filtrarModulos(){
+  const selMat = document.getElementById('sel-materia');
+  const selMod = document.getElementById('sel-modulo');
+  if(!selMat || !selMod) return;
+  const materiaId = parseInt(selMat.value) || 0;
+  Array.from(selMod.options).forEach(opt => {
+    if(!opt.value) return;
+    const visivel = !materiaId || parseInt(opt.dataset.materia) === materiaId;
+    opt.hidden = !visivel;
+    opt.disabled = !visivel;
+  });
+  const atual = selMod.selectedOptions[0];
+  if(atual && atual.hidden) selMod.value = '';
+}
+const selMateriaAtividade = document.getElementById('sel-materia');
+if(selMateriaAtividade) selMateriaAtividade.addEventListener('change', filtrarModulos);
+document.addEventListener('DOMContentLoaded', filtrarModulos);
 
 function adicionarEnunciado(){
   const cont = document.getElementById('enunciados-container');

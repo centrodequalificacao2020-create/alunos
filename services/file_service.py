@@ -309,6 +309,24 @@ def _response_mimetype(response: requests.Response, source_url: str) -> str:
     return "application/pdf"
 
 
+def _fetch_remote_direct(url: str, headers: dict, timeout: int,
+                         extra_headers: dict | None = None) -> Response:
+    """Baixa a URL original sem assinatura (fallback para assets públicos).
+
+    Muitos PDFs antigos estão em ``res.cloudinary.com/.../raw/upload`` e são
+    públicos. Quando as credenciais do Cloudinary não estão configuradas,
+    essa URL original ainda pode ser servida; o mesmo vale como último
+    recurso se todas as tentativas assinadas falharem.
+    """
+    response = requests.get(url, headers=headers, timeout=timeout)
+    response.raise_for_status()
+    return build_pdf_response(
+        response.content,
+        mimetype=_response_mimetype(response, url),
+        extra_headers=extra_headers,
+    )
+
+
 def proxy_remote_file(url: str, timeout: int = 20,
                       extra_headers: dict = None) -> Response:
     """Baixa um arquivo remoto e retorna como Response para PDF.js.
@@ -351,9 +369,20 @@ def proxy_remote_file(url: str, timeout: int = 20,
     asset = _parse_cloudinary_url(url)
     if asset is not None:
         if not _configure_cloudinary_for_delivery():
-            raise requests.exceptions.RequestException(
-                "Cloudinary não está configurado para gerar URL de delivery"
+            logger.warning(
+                "[file_service] Cloudinary sem configuração completa; "
+                "tentando a URL pública original. url=%s",
+                _safe_cloudinary_url(url),
             )
+            try:
+                return _fetch_remote_direct(
+                    url, req_headers, timeout, extra_headers
+                )
+            except requests.exceptions.RequestException as exc:
+                raise requests.exceptions.RequestException(
+                    "Cloudinary não está configurado e a URL pública "
+                    "não está acessível"
+                ) from exc
 
         candidatas = []
         for delivery_type in ("upload", "private", "authenticated"):
@@ -426,6 +455,24 @@ def proxy_remote_file(url: str, timeout: int = 20,
                     "strategy=%s: %s",
                     label, exc, exc_info=True,
                 )
+
+        # Último recurso: algumas contas deixam o asset público e a URL
+        # original responde sem assinatura. Isso evita 502 em PDFs antigos
+        # quando as credenciais estão ausentes ou uma assinatura falhou.
+        try:
+            logger.warning(
+                "[file_service] Tentando URL pública original como fallback "
+                "url=%s",
+                _safe_cloudinary_url(url),
+            )
+            return _fetch_remote_direct(
+                url, req_headers, timeout, extra_headers
+            )
+        except requests.exceptions.RequestException as exc:
+            logger.warning(
+                "[file_service] Fallback direto também falhou url=%s: %s",
+                _safe_cloudinary_url(url), exc,
+            )
 
         if ultimo_erro:
             raise ultimo_erro

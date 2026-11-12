@@ -284,12 +284,18 @@ function abrirAula(el) {
                 </iframe>`;
         }
     } else if (tipo === 'arquivo') {
-        // Tenta abrir com PDF.js primeiro (pode ser PDF nao detectado pela extensao)
+        // Tenta abrir com PDF.js; se não for PDF, mantém a apostila no portal
+        // e oferece apenas nova tentativa (sem download).
         carregarPDF(id).catch(function(){
-            // Fallback: se nao for PDF, mostra botao de download
             ocultarPDF();
             area.innerHTML = `
-                <p><a href="/aluno/arquivo/${id}" target="_blank" class="btn btn-azul">&#128196; Abrir arquivo</a></p>`;
+                <div class="empty-state">
+                    <p>Não foi possível exibir esta apostila.</p>
+                    <button type="button" class="btn btn-azul"
+                            onclick="carregarPDF('${id}').catch(function(){})">
+                        Tentar novamente
+                    </button>
+                </div>`;
         });
     } else {
         area.innerHTML = '<p class="empty-state">Nenhum conteúdo disponível para esta aula.</p>';

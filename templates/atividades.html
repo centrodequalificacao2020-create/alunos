@@ -103,6 +103,18 @@ tr:hover td{ background:var(--color-hover,#fafafa); }
         </select>
       </div>
 
+      <div>
+        <label class="form-label">M&#243;dulo (opcional)</label>
+        <select name="modulo_id" id="sel-modulo">
+          <option value="">&#8212; Sem m&#243;dulo &#8212;</option>
+          {% for m in materias %}
+            {% for mod in m.modulos if mod.ativo %}
+            <option value="{{ mod.id }}" data-materia="{{ m.id }}">{{ mod.nome }} &#8212; {{ m.nome }}</option>
+            {% endfor %}
+          {% endfor %}
+        </select>
+      </div>
+
       <div class="form-grid-full">
         <label class="form-label">Descri&#231;&#227;o / instru&#231;&#245;es</label>
         <textarea name="descricao" rows="2" placeholder="Instru&#231;&#245;es gerais da atividade..."></textarea>
@@ -148,6 +160,7 @@ tr:hover td{ background:var(--color-hover,#fafafa); }
   <tr>
     <td>{{ atv.id }}</td>
     <td><strong>{{ atv.titulo }}</strong>
+      {% if atv.modulo_obj %}<br><small style="opacity:.5"><i class="fas fa-layer-group"></i> {{ atv.modulo_obj.nome }}</small>{% endif %}
       {% if atv.descricao %}<br><small style="opacity:.5">{{ atv.descricao[:60] }}...</small>{% endif %}
     </td>
     <td>{{ atv.curso.nome if atv.curso else '&#8212;' }}</td>
@@ -192,7 +205,26 @@ document.getElementById('sel-curso').addEventListener('change', function(){
     opt.style.display = (!cursoId || parseInt(opt.dataset.curso)===cursoId) ? '' : 'none';
   });
   sel.value = '';
+  filtrarModulos();
 });
+
+function filtrarModulos(){
+  const selMat = document.getElementById('sel-materia');
+  const selMod = document.getElementById('sel-modulo');
+  if(!selMat || !selMod) return;
+  const materiaId = parseInt(selMat.value) || 0;
+  Array.from(selMod.options).forEach(opt => {
+    if(!opt.value) return;
+    const visivel = !materiaId || parseInt(opt.dataset.materia) === materiaId;
+    opt.hidden = !visivel;
+    opt.disabled = !visivel;
+  });
+  const atual = selMod.selectedOptions[0];
+  if(atual && atual.hidden) selMod.value = '';
+}
+const selMateriaAtividade = document.getElementById('sel-materia');
+if(selMateriaAtividade) selMateriaAtividade.addEventListener('change', filtrarModulos);
+document.addEventListener('DOMContentLoaded', filtrarModulos);
 
 function adicionarEnunciado(){
   const cont = document.getElementById('enunciados-container');

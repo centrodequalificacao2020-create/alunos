@@ -7,6 +7,7 @@ PERFIS_VALIDOS  = {"admin", "administrador", "secretaria", "financeiro", "instru
 ADMIN_PERFIS    = {"administrador", "admin"}
 FINAN_PERFIS    = {"administrador", "admin", "financeiro"}
 RELATORIO_PERFIS = FINAN_PERFIS | {"secretaria"}
+ACADEMICO_PERFIS = ADMIN_PERFIS | {"secretaria"}
 
 
 def hash_senha(senha: str) -> str:
@@ -81,6 +82,12 @@ def relatorio_required(f):
     """Exige perfil admin, financeiro ou secretaria (relatórios comerciais)."""
     return _perfil_required(RELATORIO_PERFIS,
                             "Acesso restrito aos relatórios comerciais.")(f)
+
+
+def academico_required(f):
+    """Exige perfil admin ou secretaria (gestão acadêmica e liberações)."""
+    return _perfil_required(ACADEMICO_PERFIS,
+                            "Acesso restrito à gestão acadêmica.")(f)
 
 
 def admin_required(f):

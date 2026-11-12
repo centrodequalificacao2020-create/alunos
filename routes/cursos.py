@@ -1,7 +1,7 @@
 from flask import Blueprint, render_template, request, redirect, flash, jsonify
 from db import db
 from models import Curso, Matricula, Aluno
-from security import login_required, admin_required
+from security import login_required, admin_required, academico_required
 from sqlalchemy import distinct
 
 cursos_bp = Blueprint("cursos", __name__)
@@ -11,6 +11,12 @@ def _calcular_total(valor_mensal, parcelas, valor_matricula):
     return round(
         float(valor_matricula or 0) + float(valor_mensal or 0) * int(parcelas or 1), 2
     )
+
+
+def _politica_acesso(valor):
+    """Normaliza a política padrão do curso (Sprint 3)."""
+    valor = (valor or "manual").strip().lower()
+    return valor if valor in {"manual", "aberta"} else "manual"
 
 
 @cursos_bp.route("/cursos")
@@ -28,7 +34,7 @@ def listar_cursos():
 
 
 @cursos_bp.route("/salvar_curso", methods=["POST"])
-@login_required
+@academico_required
 def salvar_curso():
     f = request.form
     valor_mensal    = float(f.get("valor_mensal")    or 0)
@@ -41,6 +47,7 @@ def salvar_curso():
         parcelas        = parcelas,
         valor_total     = _calcular_total(valor_mensal, parcelas, valor_matricula),
         tipo            = f.get("tipo", ""),
+        politica_acesso = _politica_acesso(f.get("politica_acesso")),
     )
     db.session.add(curso)
     db.session.commit()
@@ -49,7 +56,7 @@ def salvar_curso():
 
 
 @cursos_bp.route("/editar_curso/<int:id>", methods=["GET", "POST"])
-@login_required
+@academico_required
 def editar_curso(id):
     curso = Curso.query.get_or_404(id)
     if request.method == "POST":
@@ -59,6 +66,9 @@ def editar_curso(id):
         curso.valor_matricula = float(f.get("valor_matricula") or 0)
         curso.parcelas        = int(f.get("parcelas")          or 1)
         curso.tipo            = f.get("tipo", curso.tipo or "")
+        curso.politica_acesso = _politica_acesso(
+            f.get("politica_acesso", curso.politica_acesso)
+        )
         curso.valor_total     = _calcular_total(
             curso.valor_mensal, curso.parcelas, curso.valor_matricula
         )
