@@ -313,7 +313,8 @@ def listar_catalogo(
         progresso = {}
         liberacoes = {}
 
-    total_cursos_geral = Curso.query.count()
+    todos_cursos = Curso.query.order_by(Curso.nome).all()
+    total_cursos_geral = len(todos_cursos)
     ids_cursos_com_conteudo = {
         curso_id_vinculado
         for (curso_id_vinculado,) in (
@@ -323,6 +324,32 @@ def listar_catalogo(
             .distinct()
         )
     }
+
+    # Cursos que ainda não têm aula ficam fora da árvore. A seção
+    # "Cursos sem conteúdo" usa esta lista para oferecer a ação de
+    # cadastrar a primeira aula sem exigir que o usuário adivinhe o
+    # caminho pelo modal.
+    materias_por_curso = dict(
+        db.session.query(Materia.curso_id, db.func.count(Materia.id))
+        .filter(Materia.curso_id.isnot(None))
+        .group_by(Materia.curso_id)
+        .all()
+    )
+    cursos_vazios = [
+        {
+            "curso_id": curso.id,
+            "curso_nome": curso.nome,
+            "total_materias": materias_por_curso.get(curso.id, 0),
+        }
+        for curso in todos_cursos
+        if curso.id not in ids_cursos_com_conteudo
+    ]
+    if curso_id:
+        cursos_vazios = [
+            curso
+            for curso in cursos_vazios
+            if curso["curso_id"] == curso_id
+        ]
 
     return {
         "catalogo": lista_cursos,
@@ -337,6 +364,7 @@ def listar_catalogo(
         "cursos_sem_conteudo": (
             total_cursos_geral - len(ids_cursos_com_conteudo)
         ),
+        "cursos_vazios": cursos_vazios,
         "progresso_por_conteudo": progresso,
         "liberacoes_por_conteudo": liberacoes,
     }

@@ -7,8 +7,8 @@
 
 {% block styles %}
 <style>
-    .conteudos-cabecalho { align-items: flex-start; flex-wrap: wrap; }
-    .conteudos-cabecalho .card-header { flex: 1; min-width: 240px; }
+    .conteudos-cabecalho { align-items: center; flex-wrap: wrap; }
+    .conteudos-cabecalho .card-header { flex: 1; min-width: 240px; margin-bottom: 0; }
     .conteudos-cabecalho h2 { margin: 0; }
 
     .filtros-conteudos {
@@ -19,6 +19,8 @@
         margin-top: 18px;
     }
     .filtros-conteudos .campo { margin: 0; }
+    .filtros-conteudos .campo input,
+    .filtros-conteudos .campo select { margin-bottom: 0; }
     .filtros-acoes { display: flex; gap: 8px; align-items: center; }
     .filtros-acoes .btn { height: 36px; white-space: nowrap; }
 
@@ -58,6 +60,26 @@
     .curso-nome { font-size: 15px; font-weight: 700; color: #2c3e50; flex: 1; min-width: 0; }
     .grupo-contagem { font-size: 12px; color: var(--color-text-muted); white-space: nowrap; }
     .curso-body { padding: 0 14px 10px; }
+
+    .link-cursos-vazios { color: inherit; text-decoration: underline; }
+    #cursos-sem-conteudo { scroll-margin-top: 80px; }
+    .cursos-vazios-lista { list-style: none; margin: 0; padding: 0; }
+    .curso-vazio-linha {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 2px;
+        border-top: 1px solid #f0f2f5;
+    }
+    .curso-vazio-linha:first-child { border-top: 0; }
+    .curso-vazio-info { display: flex; flex-direction: column; min-width: 0; }
+    .curso-vazio-nome { font-weight: 500; color: #2c3e50; }
+    .curso-vazio-meta { font-size: 11px; color: var(--color-text-muted); }
+    .btn-compacto { padding: 5px 10px; font-size: 12px; white-space: nowrap; }
+    .btn-cinza { background: #e8edf3; color: #34495e; }
+    .btn-cinza:hover { background: #dde5ee; opacity: 1; }
+    .aviso-sem-materias[hidden] { display: none; }
 
     .materia-grupo {
         border-left: 3px solid var(--color-primary);
@@ -191,6 +213,7 @@
         .conteudo-titulo { white-space: normal; }
         .curso-body { padding: 0 8px 8px; }
         .materia-body { padding: 0 6px 6px 10px; }
+        .curso-vazio-linha { flex-direction: column; align-items: flex-start; }
     }
 </style>
 {% endblock %}
@@ -212,7 +235,7 @@
                         · {{ contagem(total_modulos, 'módulo', 'módulos') }}
                     {% endif %}
                     {% if cursos_sem_conteudo and not filtros.ativo %}
-                        · {{ contagem(cursos_sem_conteudo, 'curso ainda sem conteúdo', 'cursos ainda sem conteúdo') }}
+                        · <a href="#cursos-sem-conteudo" class="link-cursos-vazios">{{ contagem(cursos_sem_conteudo, 'curso ainda sem conteúdo', 'cursos ainda sem conteúdo') }}</a>
                     {% endif %}
                 </p>
             </div>
@@ -405,6 +428,53 @@
 </div>
 {% endif %}
 
+{% if cursos_vazios and not filtros.q and not filtros.materia_id and not filtros.modulo_id %}
+{# Cursos fora da árvore porque ainda não têm aula. A seção dá à tela #}
+{# uma forma explícita de cadastrar a primeira aula neles.              #}
+<div class="card catalogo-card" id="cursos-sem-conteudo">
+    <section class="curso-grupo">
+        <button type="button" class="grupo-header curso-header"
+                aria-expanded="{{ 'true' if filtros.curso_id else 'false' }}"
+                aria-controls="cursos-vazios-body">
+            <span class="grupo-chevron" aria-hidden="true">▾</span>
+            <span class="curso-nome">📭 Cursos sem conteúdo</span>
+            <span class="grupo-contagem">
+                {{ contagem(cursos_vazios|length, 'curso', 'cursos') }}
+            </span>
+        </button>
+        <div class="curso-body" id="cursos-vazios-body"
+             {% if not filtros.curso_id %}hidden{% endif %}>
+            <ul class="cursos-vazios-lista">
+                {% for curso in cursos_vazios %}
+                <li class="curso-vazio-linha">
+                    <div class="curso-vazio-info">
+                        <span class="curso-vazio-nome">{{ curso.curso_nome }}</span>
+                        <span class="curso-vazio-meta">
+                            {% if curso.total_materias %}
+                                {{ contagem(curso.total_materias, 'matéria pronta', 'matérias prontas') }} para receber aulas
+                            {% else %}
+                                Nenhuma matéria cadastrada
+                            {% endif %}
+                        </span>
+                    </div>
+                    {% if curso.total_materias %}
+                    <button type="button" class="btn btn-azul btn-compacto"
+                            data-novo-conteudo
+                            data-curso-id="{{ curso.curso_id }}">
+                        ＋ Adicionar conteúdo
+                    </button>
+                    {% else %}
+                    <a href="{{ url_for('academico.materias') }}"
+                       class="btn btn-cinza btn-compacto">Cadastrar matéria</a>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </section>
+</div>
+{% endif %}
+
 {# ── Modal único de criação/edição ── #}
 <div id="modal-conteudo" class="modal-overlay" role="dialog" aria-modal="true"
      aria-labelledby="modal-conteudo-titulo" aria-hidden="true"
@@ -433,6 +503,11 @@
                     <select id="form-materia" name="materia_id" required>
                         <option value="">Selecione a matéria</option>
                     </select>
+                    <small class="campo-ajuda aviso-sem-materias" id="aviso-sem-materias" hidden>
+                        Este curso ainda não tem matérias.
+                        <a href="{{ url_for('academico.materias') }}">Cadastre uma matéria</a>
+                        antes de adicionar conteúdo.
+                    </small>
                 </div>
             </div>
 
@@ -502,6 +577,7 @@
     const inputVideo = document.getElementById('form-video');
     const inputArquivo = document.getElementById('form-arquivo');
     const ajudaArquivo = document.getElementById('ajuda-arquivo');
+    const avisoSemMaterias = document.getElementById('aviso-sem-materias');
     const btnNovo = document.getElementById('btn-novo-conteudo');
     const btnFechar = document.getElementById('btn-fechar-modal');
     const btnCancelar = document.getElementById('btn-cancelar-modal');
@@ -570,6 +646,14 @@
         }
     }
 
+    function atualizarAvisoSemMaterias() {
+        const semCurso = !selCurso.value;
+        const temMateria = Array.from(selMateria.options).some(function (opt) {
+            return Boolean(opt.value);
+        });
+        avisoSemMaterias.hidden = semCurso || temMateria;
+    }
+
     // ── Modal ────────────────────────────────────────────────────────
     function abrirModal() {
         modal.classList.add('aberto');
@@ -583,18 +667,26 @@
         document.body.classList.remove('modal-aberto');
     }
 
-    function abrirNovo() {
+    function abrirNovo(cursoId, materiaId) {
         form.reset();
         form.action = urlCriar;
         formTitulo.textContent = 'Novo conteúdo';
         ajudaArquivo.textContent = 'Opcional. PDF, DOCX, imagem ou vídeo.';
 
-        const cursoFiltro = btnNovo.dataset.cursoId || '';
-        const materiaFiltro = btnNovo.dataset.materiaId || '';
-        selCurso.value = cursoFiltro;
-        preencherMaterias(selMateria, cursoFiltro, materiaFiltro, 'Selecione a matéria');
+        selCurso.value = cursoId || '';
+        preencherMaterias(
+            selMateria, selCurso.value, materiaId || '', 'Selecione a matéria'
+        );
+        // Curso com uma única matéria: já deixa pronta para salvar.
+        const opcoesMateria = Array.from(selMateria.options).filter(function (opt) {
+            return Boolean(opt.value);
+        });
+        if (!selMateria.value && opcoesMateria.length === 1) {
+            selMateria.value = opcoesMateria[0].value;
+        }
         preencherModulos(selModulo, selMateria.value, '', true, 'Sem módulo');
         atualizarCampoNovoModulo();
+        atualizarAvisoSemMaterias();
         abrirModal();
         inputTitulo.focus();
     }
@@ -613,6 +705,7 @@
         selCurso.value = cursoId;
         preencherMaterias(selMateria, cursoId, dados.materia_id, 'Selecione a matéria');
         preencherModulos(selModulo, dados.materia_id, dados.modulo_id || '', true, 'Sem módulo');
+        atualizarAvisoSemMaterias();
 
         if (!dados.modulo_id && dados.modulo_texto) {
             selModulo.value = '__novo__';
@@ -631,6 +724,7 @@
         preencherMaterias(selMateria, selCurso.value, '', 'Selecione a matéria');
         preencherModulos(selModulo, '', '', true, 'Sem módulo');
         atualizarCampoNovoModulo();
+        atualizarAvisoSemMaterias();
     });
 
     selMateria.addEventListener('change', function () {
@@ -640,7 +734,14 @@
 
     selModulo.addEventListener('change', atualizarCampoNovoModulo);
 
-    btnNovo.addEventListener('click', abrirNovo);
+    btnNovo.addEventListener('click', function () {
+        abrirNovo(btnNovo.dataset.cursoId || '', btnNovo.dataset.materiaId || '');
+    });
+    document.querySelectorAll('[data-novo-conteudo]').forEach(function (botao) {
+        botao.addEventListener('click', function () {
+            abrirNovo(botao.dataset.cursoId || '', '');
+        });
+    });
     btnFechar.addEventListener('click', fecharModal);
     btnCancelar.addEventListener('click', fecharModal);
 
@@ -688,6 +789,19 @@
             corpo.hidden = aberto;
         });
     });
+
+    // O contador do cabeçalho leva à seção de cursos vazios e a abre.
+    const linkCursosVazios = document.querySelector('.link-cursos-vazios');
+    if (linkCursosVazios) {
+        linkCursosVazios.addEventListener('click', function () {
+            const botao = document.querySelector(
+                '#cursos-sem-conteudo .grupo-header'
+            );
+            if (botao && botao.getAttribute('aria-expanded') !== 'true') {
+                botao.click();
+            }
+        });
+    }
 
     // ── Preview inline (PDF/vídeo) ───────────────────────────────────
     function urlSegura(src) {

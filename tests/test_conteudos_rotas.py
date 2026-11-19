@@ -125,6 +125,40 @@ class TestCatalogo:
         assert dados["total_cursos_geral"] == 3
         assert dados["cursos_sem_conteudo"] == 1
 
+    def test_cursos_vazios_trazem_contagem_de_materias(self, app, db_session):
+        _cenario(db_session)
+        from models import Curso, Materia
+        from services import conteudos_service
+
+        curso_pronto = Curso(nome="Curso Pronto", tipo="Técnico")
+        db_session.add(curso_pronto)
+        db_session.flush()
+        db_session.add(Materia(
+            nome="Matéria Pronta", curso_id=curso_pronto.id, ativa=1
+        ))
+        db_session.commit()
+
+        dados = conteudos_service.listar_catalogo()
+        vazios = {
+            item["curso_nome"]: item for item in dados["cursos_vazios"]
+        }
+
+        assert vazios["Curso Vazio"]["total_materias"] == 0
+        assert vazios["Curso Pronto"]["total_materias"] == 1
+        assert dados["total_cursos_geral"] == 4
+
+    def test_filtro_por_curso_vazio_limita_lista(self, app, db_session):
+        c = _cenario(db_session)
+        from services import conteudos_service
+
+        dados = conteudos_service.listar_catalogo(
+            curso_id=c["curso_vazio"].id
+        )
+
+        assert [item["curso_id"] for item in dados["cursos_vazios"]] == [
+            c["curso_vazio"].id
+        ]
+
     def test_modulo_legado_fica_por_ultimo(self, app, db_session):
         _cenario(db_session)
         from services import conteudos_service
@@ -248,6 +282,42 @@ class TestPaginaConteudos:
         assert "Matéria Órfã" in html
         assert "Aula sem matéria" in html
         assert "Aula de matéria órfã" in html
+
+    def test_secao_cursos_sem_conteudo_oferece_acao(self, cliente, db_session):
+        _cenario(db_session)
+        from models import Curso, Materia
+
+        curso_pronto = Curso(nome="Curso Pronto", tipo="Técnico")
+        db_session.add(curso_pronto)
+        db_session.flush()
+        db_session.add(Materia(
+            nome="Matéria Pronta", curso_id=curso_pronto.id, ativa=1
+        ))
+        db_session.commit()
+        _logar(cliente)
+
+        resp = cliente.get("/conteudos")
+        html = resp.get_data(as_text=True)
+
+        assert "Cursos sem conteúdo" in html
+        assert "Curso Pronto" in html
+        assert "Curso Vazio" in html
+        assert f'data-curso-id="{curso_pronto.id}"' in html
+        assert "＋ Adicionar conteúdo" in html
+        assert "Cadastrar matéria" in html
+        assert "Nenhuma matéria cadastrada" in html
+
+    def test_filtro_por_curso_vazio_abre_a_secao(self, cliente, db_session):
+        c = _cenario(db_session)
+        _logar(cliente)
+
+        resp = cliente.get(f"/conteudos?curso_id={c['curso_vazio'].id}")
+        html = resp.get_data(as_text=True)
+
+        assert "Cursos sem conteúdo" in html
+        assert "Curso Vazio" in html
+        assert 'aria-expanded="true"' in html
+        assert 'id="cursos-vazios-body"' in html
 
     def test_filtro_sem_resultado_mostra_limpar(self, cliente, db_session):
         _cenario(db_session)
