@@ -1,187 +1,179 @@
 import os
-import unicodedata
-from flask import Blueprint, render_template, request, redirect, flash, current_app
-from db import db
-from models import Conteudo, Materia, CursoMateria, Curso, Modulo, ProgressoAula
-from security import login_required, extensao_permitida
 
+from flask import (
+    Blueprint,
+    abort,
+    current_app,
+    flash,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
+
+from db import db
+from models import Conteudo
+from security import login_required
+from services import conteudos_service
+from services.file_service import proxy_remote_file, serve_local_file
 
 conteudos_bp = Blueprint("conteudos", __name__)
 
 
-def _chave_modulo(nome):
-    texto = unicodedata.normalize("NFKD", (nome or "").strip())
-    texto = "".join(c for c in texto if not unicodedata.combining(c))
-    return texto.casefold()
-
-
-def _resolver_modulo(materia_id, nome, criar=True):
-    """Resolve/cria o ``Modulo`` a partir do nome digitado no formulário.
-
-    O texto ``Conteudo.modulo`` continua sendo gravado em paralelo para
-    compatibilidade com telas antigas, mas ``modulo_id`` é a fonte da
-    verdade a partir do Sprint 3.
-    """
-    nome = (nome or "").strip()
-    if not nome or not materia_id:
-        return None
-    try:
-        materia_id = int(materia_id)
-    except (TypeError, ValueError):
-        return None
-    chave = _chave_modulo(nome)
-    modulo = next(
-        (
-            registro for registro in Modulo.query.filter_by(
-                materia_id=materia_id
-            ).all()
-            if _chave_modulo(registro.nome) == chave
-        ),
-        None,
+def _filtros() -> dict:
+    filtros = {
+        "q": (request.args.get("q") or "").strip() or None,
+        "curso_id": request.args.get("curso_id", type=int),
+        "materia_id": request.args.get("materia_id", type=int),
+        "modulo_id": request.args.get("modulo_id", type=int),
+    }
+    filtros["ativo"] = any(
+        filtros[chave]
+        for chave in ("q", "curso_id", "materia_id", "modulo_id")
     )
-    if modulo is None and criar:
-        ultima = db.session.query(
-            db.func.max(Modulo.ordem)
-        ).filter_by(materia_id=materia_id).scalar()
-        modulo = Modulo(
-            materia_id=materia_id, nome=nome,
-            ordem=(int(ultima) + 1) if ultima is not None else 1,
-        )
-        db.session.add(modulo)
-        db.session.flush()
-    return modulo
+    return filtros
 
 
-@conteudos_bp.route("/conteudos", methods=["GET", "POST"])
+def _destino(curso_id=None, materia_id=None) -> str:
+    """Mantém o contexto do curso/matéria depois de salvar ou excluir."""
+    parametros = {}
+    if curso_id:
+        parametros["curso_id"] = curso_id
+    if materia_id:
+        parametros["materia_id"] = materia_id
+    return url_for("conteudos.conteudos", **parametros)
+
+
+@conteudos_bp.route("/conteudos")
 @login_required
 def conteudos():
-    cursos   = Curso.query.order_by(Curso.nome).all()
-    materias = Materia.query.order_by(Materia.nome).all()
-    lista    = (Conteudo.query
-                .outerjoin(Materia, Conteudo.materia_id == Materia.id)
-                .order_by(Materia.nome, Conteudo.id)
-                .all())
-
-    if request.method == "POST":
-        titulo     = request.form.get("titulo")
-        materia_id = request.form.get("materia_id")
-        modulo     = request.form.get("modulo")
-        video      = request.form.get("video", "").strip() or None
-        arquivo    = request.files.get("arquivo")
-        caminho_db = None
-        public_id  = None
-
-        if arquivo and arquivo.filename:
-            if not extensao_permitida(arquivo.filename):
-                flash("Tipo de arquivo não permitido.", "erro")
-                return redirect("/conteudos")
-            from services.storage_service import upload_arquivo
-            try:
-                resultado  = upload_arquivo(arquivo, pasta="conteudos")
-                caminho_db = resultado["url"]
-                public_id  = resultado["public_id"]
-            except RuntimeError as e:
-                flash(f"Erro ao enviar arquivo: {e}", "erro")
-                return redirect("/conteudos")
-
-        modulo_obj = _resolver_modulo(materia_id, modulo)
-        c = Conteudo(
-            titulo            = titulo,
-            materia_id        = materia_id,
-            modulo            = modulo or None,
-            modulo_id         = modulo_obj.id if modulo_obj else None,
-            arquivo           = caminho_db,
-            arquivo_public_id = public_id,
-            video             = video,
-        )
-        db.session.add(c)
-        db.session.commit()
-        flash("Conteúdo salvo.", "sucesso")
-        return redirect("/conteudos")
-
-    materias_json = [{"id": m.id, "nome": m.nome, "curso_id": m.curso_id} for m in materias]
-
-    # --- Agrupa conteúdos por matéria (evita duplicação de accordions) ---
-    grupos = []
-    for c in lista:
-        nome_mat   = c.materia.nome if c.materia else "Sem matéria"
-        nome_curso = c.materia.curso.nome if (c.materia and c.materia.curso) else None
-        materia_id = c.materia_id
-        # usa (materia_id ou nome) como chave para diferenciar matérias com mesmo nome
-        chave = materia_id if materia_id else nome_mat
-
-        if grupos and grupos[-1]["chave"] == chave:
-            grupos[-1]["conteudos"].append(c)
-        else:
-            grupos.append({
-                "chave":        chave,
-                "materia_nome": nome_mat,
-                "curso_nome":   nome_curso,
-                "conteudos":    [c],
-            })
-
-    return render_template("conteudos.html", cursos=cursos, materias=materias,
-                           materias_json=materias_json, grupos=grupos)
+    filtros = _filtros()
+    catalogo = conteudos_service.listar_catalogo(
+        q=filtros["q"],
+        curso_id=filtros["curso_id"],
+        materia_id=filtros["materia_id"],
+        modulo_id=filtros["modulo_id"],
+    )
+    opcoes = conteudos_service.opcoes_formulario()
+    return render_template(
+        "conteudos.html",
+        filtros=filtros,
+        **catalogo,
+        **opcoes,
+    )
 
 
-@conteudos_bp.route("/conteudos/excluir/<int:id>", methods=["POST"])
+@conteudos_bp.route("/conteudos", methods=["POST"])
 @login_required
-def excluir_conteudo(id):
-    from services import acesso_service
-    c = Conteudo.query.get_or_404(id)
-    acesso_service.remover_liberacoes_item("conteudo", id)
+def criar_conteudo():
+    try:
+        conteudo = conteudos_service.criar_conteudo(
+            request.form, request.files.get("arquivo")
+        )
+    except ValueError as erro:
+        flash(str(erro), "erro")
+        return redirect(
+            _destino(
+                request.form.get("curso_id", type=int),
+                request.form.get("materia_id", type=int),
+            )
+        )
+    except RuntimeError as erro:
+        flash(f"Erro ao enviar arquivo: {erro}", "erro")
+        return redirect(
+            _destino(
+                request.form.get("curso_id", type=int),
+                request.form.get("materia_id", type=int),
+            )
+        )
 
-    ProgressoAula.query.filter_by(conteudo_id=id).delete()
-
-    if c.arquivo:
-        if c.arquivo_public_id:
-            from services.storage_service import deletar_arquivo
-            deletar_arquivo(c.arquivo_public_id)
-        elif not (c.arquivo.startswith("http://") or c.arquivo.startswith("https://")):
-            # arquivo local legado
-            caminho_abs = os.path.join(current_app.root_path, c.arquivo)
-            if os.path.isfile(caminho_abs):
-                os.remove(caminho_abs)
-
-    db.session.delete(c)
-    db.session.commit()
-    flash("Conteúdo excluído.", "sucesso")
-    return redirect("/conteudos")
+    flash("Conteúdo salvo.", "sucesso")
+    curso_id = conteudo.materia.curso_id if conteudo.materia else None
+    return redirect(_destino(curso_id, conteudo.materia_id))
 
 
 @conteudos_bp.route("/conteudos/editar/<int:id>", methods=["POST"])
 @login_required
 def editar_conteudo(id):
-    c      = Conteudo.query.get_or_404(id)
-    f      = request.form
-    titulo = f.get("titulo", "").strip()
-    modulo = f.get("modulo", "").strip()
-    video  = f.get("video",  "").strip()
+    conteudo = db.get_or_404(Conteudo, id)
+    try:
+        conteudos_service.atualizar_conteudo(
+            conteudo, request.form, request.files.get("arquivo")
+        )
+    except ValueError as erro:
+        flash(str(erro), "erro")
+        return redirect(
+            _destino(
+                conteudo.materia.curso_id if conteudo.materia else None,
+                conteudo.materia_id,
+            )
+        )
+    except RuntimeError as erro:
+        flash(f"Erro ao enviar arquivo: {erro}", "erro")
+        return redirect(
+            _destino(
+                conteudo.materia.curso_id if conteudo.materia else None,
+                conteudo.materia_id,
+            )
+        )
 
-    if titulo:
-        c.titulo = titulo
-    modulo_obj = _resolver_modulo(c.materia_id, modulo)
-    c.modulo = modulo or None
-    c.modulo_id = modulo_obj.id if modulo_obj else None
-    c.video  = video  or None
-
-    arquivo = request.files.get("arquivo")
-    if arquivo and arquivo.filename:
-        if not extensao_permitida(arquivo.filename):
-            flash("Tipo de arquivo não permitido.", "erro")
-            return redirect("/conteudos")
-        from services.storage_service import upload_arquivo, deletar_arquivo
-        # remove arquivo anterior do Cloudinary se houver public_id
-        if c.arquivo_public_id:
-            deletar_arquivo(c.arquivo_public_id)
-        try:
-            resultado         = upload_arquivo(arquivo, pasta="conteudos")
-            c.arquivo         = resultado["url"]
-            c.arquivo_public_id = resultado["public_id"]
-        except RuntimeError as e:
-            flash(f"Erro ao enviar arquivo: {e}", "erro")
-            return redirect("/conteudos")
-
-    db.session.commit()
     flash("Conteúdo atualizado.", "sucesso")
-    return redirect("/conteudos")
+    return redirect(
+        _destino(
+            conteudo.materia.curso_id if conteudo.materia else None,
+            conteudo.materia_id,
+        )
+    )
+
+
+@conteudos_bp.route("/conteudos/excluir/<int:id>", methods=["POST"])
+@login_required
+def excluir_conteudo(id):
+    conteudo = db.get_or_404(Conteudo, id)
+    curso_id = conteudo.materia.curso_id if conteudo.materia else None
+    materia_id = conteudo.materia_id
+
+    conteudos_service.excluir_conteudo(conteudo)
+
+    flash("Conteúdo excluído.", "sucesso")
+    return redirect(_destino(curso_id, materia_id))
+
+
+@conteudos_bp.route("/conteudos/<int:id>/arquivo")
+@login_required
+def arquivo_conteudo(id):
+    """Serve o arquivo da aula para o admin pré-visualizar inline.
+
+    A rota do portal (``/aluno/arquivo/<id>``) exige sessão de aluno e
+    valida matrícula; por isso o admin precisa de uma rota própria.
+    """
+    conteudo = db.get_or_404(Conteudo, id)
+    if not conteudo.arquivo:
+        abort(404)
+
+    arquivo = conteudo.arquivo.strip()
+
+    if arquivo.startswith(("http://", "https://")):
+        try:
+            return proxy_remote_file(arquivo)
+        except Exception as erro:
+            current_app.logger.error(
+                "[conteudos] Falha ao servir conteúdo %s (%s): %s",
+                id,
+                arquivo,
+                erro,
+                exc_info=True,
+            )
+            abort(502)
+
+    base_dir = current_app.root_path
+    caminho = arquivo.lstrip("/")
+    candidatos = [
+        os.path.join(base_dir, caminho),
+        os.path.join(base_dir, "static", "uploads", os.path.basename(caminho)),
+        os.path.join(base_dir, "uploads", os.path.basename(caminho)),
+    ]
+    try:
+        return serve_local_file(candidatos)
+    except FileNotFoundError:
+        abort(404)

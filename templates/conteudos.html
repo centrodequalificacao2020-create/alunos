@@ -1,296 +1,817 @@
 {% extends "base.html" %}
 {% block title %}Conteúdos das Aulas{% endblock %}
 
+{% macro contagem(n, singular, plural) -%}
+{{ n }} {{ singular if n == 1 else plural }}
+{%- endmacro %}
+
 {% block styles %}
 <style>
-.conteudo-item       { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 0; border-bottom:1px solid #eee; }
-.conteudo-item:last-child { border-bottom:none; }
-.conteudo-item span  { flex:1; min-width:120px; font-weight:500; }
-.conteudo-acoes      { display:flex; gap:6px; align-items:center; }
-.preview-toggle      { background:none; border:1px solid #aaa; border-radius:4px; cursor:pointer; font-size:12px; padding:2px 8px; color:#444; }
-.preview-box         { width:100%; margin-top:8px; display:none; }
-.preview-box iframe,
-.preview-box video   { width:100%; height:320px; border:none; border-radius:6px; background:#000; }
-.preview-box.aberto  { display:block; }
-.video-link {
-    display: inline-flex; align-items: center; gap: 4px;
-    font-size: 12px; color: #e74c3c; text-decoration: none;
-    border: 1px solid #e74c3c; border-radius: 4px;
-    padding: 2px 8px; white-space: nowrap;
-    transition: background .15s, color .15s;
-}
-.video-link:hover { background: #e74c3c; color: #fff; }
+    .conteudos-cabecalho { align-items: flex-start; flex-wrap: wrap; }
+    .conteudos-cabecalho .card-header { flex: 1; min-width: 240px; }
+    .conteudos-cabecalho h2 { margin: 0; }
 
-/* ── Accordion ── */
-.accordion-grupo {
-    border: 1px solid #e0e0e0;
-    border-radius: 8px;
-    margin-bottom: 10px;
-    overflow: hidden;
-    background: #fff;
-}
-.accordion-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    cursor: pointer;
-    user-select: none;
-    background: #f7f9fc;
-    transition: background .15s;
-    gap: 10px;
-}
-.accordion-header:hover { background: #eef2f8; }
-.accordion-header h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 700;
-    color: #2c3e50;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1;
-}
-.accordion-badge {
-    font-size: 11px;
-    background: #3498db;
-    color: #fff;
-    border-radius: 10px;
-    padding: 2px 9px;
-    font-weight: 600;
-    white-space: nowrap;
-}
-.accordion-chevron {
-    font-size: 13px;
-    color: #7f8c8d;
-    transition: transform .25s;
-    flex-shrink: 0;
-}
-.accordion-grupo.aberto .accordion-chevron { transform: rotate(180deg); }
-.accordion-body {
-    max-height: 0;
-    overflow: hidden;
-    transition: max-height .35s ease;
-}
-.accordion-grupo.aberto .accordion-body { max-height: 4000px; }
-.accordion-inner { padding: 8px 16px 12px; }
+    .filtros-conteudos {
+        display: grid;
+        grid-template-columns: minmax(190px, 1.5fr) repeat(3, minmax(150px, 1fr)) auto;
+        gap: 12px;
+        align-items: end;
+        margin-top: 18px;
+    }
+    .filtros-conteudos .campo { margin: 0; }
+    .filtros-acoes { display: flex; gap: 8px; align-items: center; }
+    .filtros-acoes .btn { height: 36px; white-space: nowrap; }
+
+    .catalogo-card { padding: 18px; }
+
+    .curso-grupo {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        margin-bottom: 12px;
+        overflow: hidden;
+        background: var(--color-white);
+    }
+    .curso-grupo:last-child { margin-bottom: 0; }
+
+    .grupo-header {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border: 0;
+        background: none;
+        cursor: pointer;
+        text-align: left;
+        font: inherit;
+        color: inherit;
+    }
+    .grupo-chevron {
+        display: inline-block;
+        color: #7f8c8d;
+        transition: transform .2s;
+        flex-shrink: 0;
+    }
+    .grupo-header[aria-expanded="false"] .grupo-chevron { transform: rotate(-90deg); }
+
+    .curso-header { padding: 14px 16px; background: #f7f9fc; }
+    .curso-header:hover { background: #eef2f8; }
+    .curso-nome { font-size: 15px; font-weight: 700; color: #2c3e50; flex: 1; min-width: 0; }
+    .grupo-contagem { font-size: 12px; color: var(--color-text-muted); white-space: nowrap; }
+    .curso-body { padding: 0 14px 10px; }
+
+    .materia-grupo {
+        border-left: 3px solid var(--color-primary);
+        margin-top: 10px;
+        background: #fbfcfe;
+        border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    }
+    .materia-header { padding: 10px 12px; }
+    .materia-header:hover { background: #f0f5fb; }
+    .materia-nome { font-size: 14px; font-weight: 600; color: #34495e; flex: 1; min-width: 0; }
+    .materia-body { padding: 0 12px 8px 22px; }
+
+    .modulo-grupo {
+        border: 1px solid #e8edf3;
+        border-radius: var(--radius-sm);
+        margin-top: 8px;
+        background: var(--color-white);
+        overflow: hidden;
+    }
+    .modulo-header { padding: 8px 10px; background: #fafbfd; }
+    .modulo-header:hover { background: #f2f6fb; }
+    .modulo-nome { font-size: 13px; font-weight: 600; color: #4a5a6a; flex: 1; }
+    .modulo-icone { font-size: 13px; }
+    .badge-legado {
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: .3px;
+        color: #8a6d3b;
+        background: #fcf3e3;
+        border: 1px solid #f0d9b5;
+        border-radius: 999px;
+        padding: 1px 6px;
+    }
+    .modulo-body { padding: 0 10px 6px; }
+
+    .conteudo-lista { list-style: none; margin: 0; padding: 0; }
+    .conteudo-linha {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px 14px;
+        align-items: center;
+        padding: 8px 4px;
+        border-top: 1px solid #f0f2f5;
+    }
+    .conteudo-linha:first-child { border-top: 0; }
+    .conteudo-principal { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .conteudo-icone { font-size: 14px; flex-shrink: 0; }
+    .conteudo-texto { display: flex; flex-direction: column; min-width: 0; }
+    .conteudo-titulo {
+        font-weight: 500;
+        color: #2c3e50;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .conteudo-meta { display: flex; gap: 8px; font-size: 11px; color: var(--color-text-muted); }
+    .conteudo-acoes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .conteudo-acoes .btn { padding: 3px 7px; font-size: 13px; line-height: 1; }
+
+    .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border: 1px solid #cfd8e3;
+        background: var(--color-white);
+        color: #3d4f63;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    .chip:hover {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+        background: var(--color-primary-light);
+    }
+
+    .preview-box { grid-column: 1 / -1; display: none; width: 100%; }
+    .preview-box.aberto { display: block; }
+    .preview-box iframe,
+    .preview-box video {
+        width: 100%;
+        height: 360px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: #000;
+    }
+
+    .modal-conteudo {
+        max-width: 720px;
+        width: 92%;
+        text-align: left;
+        max-height: 92vh;
+        overflow-y: auto;
+    }
+    .modal-cabecalho {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 18px;
+    }
+    .modal-cabecalho h3 { margin: 0; }
+    .modal-fechar {
+        border: 0;
+        background: none;
+        font-size: 24px;
+        line-height: 1;
+        color: #7f8c8d;
+        cursor: pointer;
+        padding: 0 4px;
+    }
+    .modal-fechar:hover { color: var(--color-danger); }
+    .campo-ajuda { display: block; margin-top: 4px; font-size: 11px; color: var(--color-text-muted); }
+    .obrigatorio { color: var(--color-danger); }
+    .vazio-acoes { text-align: center; }
+    body.modal-aberto { overflow: hidden; }
+
+    @media (max-width: 980px) {
+        .filtros-conteudos { grid-template-columns: 1fr 1fr; }
+        .filtros-acoes { grid-column: 1 / -1; }
+    }
+    @media (max-width: 600px) {
+        .filtros-conteudos { grid-template-columns: 1fr; }
+        .conteudos-cabecalho { flex-direction: column; align-items: stretch; }
+        .conteudo-linha { grid-template-columns: 1fr; }
+        .conteudo-acoes { justify-content: flex-start; }
+        .conteudo-acoes .btn { padding: 8px 11px; font-size: 15px; }
+        .chip { padding: 7px 12px; font-size: 13px; }
+        .conteudo-titulo { white-space: normal; }
+        .curso-body { padding: 0 8px 8px; }
+        .materia-body { padding: 0 6px 6px 10px; }
+    }
 </style>
 {% endblock %}
 
 {% block content %}
 <div class="card">
-    <div class="card-header--between">
-        <h2>Conteúdos das Aulas</h2>
-    </div>
-
-    <form method="POST" enctype="multipart/form-data">
-        <div class="grid-3">
-            <div class="campo">
-                <label for="titulo">Título</label>
-                <input type="text" id="titulo" name="titulo" required>
-            </div>
-            <div class="campo">
-                <label for="curso_id">Curso</label>
-                <select id="curso_id" name="curso_id">
-                    <option value="">Selecione</option>
-                    {% for c in cursos %}
-                    <option value="{{ c.id }}">{{ c.nome }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="campo">
-                <label for="materia_id">Matéria</label>
-                <select id="materia_id" name="materia_id">
-                    <option value="">Selecione o curso primeiro</option>
-                </select>
-            </div>
-            <div class="campo">
-                <label for="modulo">Módulo</label>
-                <input type="text" id="modulo" name="modulo" placeholder="Ex: Módulo 1">
-            </div>
-            <div class="campo">
-                <label for="arquivo">Arquivo PDF</label>
-                <input type="file" id="arquivo" name="arquivo">
-            </div>
-            <div class="campo">
-                <label for="video">Link do Vídeo</label>
-                <input type="text" id="video" name="video" placeholder="YouTube, Vimeo ou URL direta">
+    <div class="card-header--between conteudos-cabecalho">
+        <div class="card-header">
+            <span>📚</span>
+            <div>
+                <h2>Conteúdos das Aulas</h2>
+                <p class="card-subtitle" style="margin:4px 0 0">
+                    {% if filtros.ativo %}
+                        {{ contagem(total_aulas, 'aula encontrada', 'aulas encontradas') }}
+                        de {{ total_aulas_geral }}
+                    {% else %}
+                        {{ contagem(total_aulas, 'aula', 'aulas') }}
+                        em {{ contagem(total_cursos, 'curso', 'cursos') }}
+                        · {{ contagem(total_modulos, 'módulo', 'módulos') }}
+                    {% endif %}
+                    {% if cursos_sem_conteudo and not filtros.ativo %}
+                        · {{ contagem(cursos_sem_conteudo, 'curso ainda sem conteúdo', 'cursos ainda sem conteúdo') }}
+                    {% endif %}
+                </p>
             </div>
         </div>
-        <div style="margin-top:16px">
-            <button type="submit" class="btn btn-primary">Enviar Conteúdo</button>
+        <button type="button" class="btn btn-primary" id="btn-novo-conteudo"
+                data-curso-id="{{ filtros.curso_id or '' }}"
+                data-materia-id="{{ filtros.materia_id or '' }}">
+            ＋ Novo conteúdo
+        </button>
+    </div>
+
+    <form method="GET" action="{{ url_for('conteudos.conteudos') }}"
+          class="filtros-conteudos" id="form-filtros">
+        <div class="campo">
+            <label for="filtro-q">Buscar</label>
+            <input type="search" id="filtro-q" name="q"
+                   value="{{ filtros.q or '' }}"
+                   placeholder="Título ou módulo…">
+        </div>
+        <div class="campo">
+            <label for="filtro-curso">Curso</label>
+            <select id="filtro-curso" name="curso_id">
+                <option value="">Todos os cursos</option>
+                {% for curso in cursos %}
+                <option value="{{ curso.id }}"
+                        {{ 'selected' if filtros.curso_id == curso.id }}>
+                    {{ curso.nome }}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="campo">
+            <label for="filtro-materia">Matéria</label>
+            <select id="filtro-materia" name="materia_id">
+                <option value="">Todas as matérias</option>
+                {% for materia in materias_json %}
+                <option value="{{ materia.id }}"
+                        data-curso-id="{{ materia.curso_id or '' }}"
+                        {{ 'selected' if filtros.materia_id == materia.id }}>
+                    {{ materia.nome }}{% if materia.curso_nome %} — {{ materia.curso_nome }}{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="campo">
+            <label for="filtro-modulo">Módulo</label>
+            <select id="filtro-modulo" name="modulo_id">
+                <option value="">Todos os módulos</option>
+                {% for modulo in modulos_json %}
+                <option value="{{ modulo.id }}"
+                        data-materia-id="{{ modulo.materia_id }}"
+                        {{ 'selected' if filtros.modulo_id == modulo.id }}>
+                    {{ modulo.nome }}{% if modulo.materia_nome %} — {{ modulo.materia_nome }}{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="filtros-acoes">
+            <button type="submit" class="btn btn-azul">Filtrar</button>
+            {% if filtros.ativo %}
+            <a href="{{ url_for('conteudos.conteudos') }}" class="btn btn-cinza">Limpar</a>
+            {% endif %}
         </div>
     </form>
 </div>
 
-<h3 class="section-title" style="margin-top:32px">📚 Conteúdos enviados</h3>
+{% if catalogo %}
+<div class="card catalogo-card">
+    {% for curso in catalogo %}
+    <section class="curso-grupo">
+        <button type="button" class="grupo-header curso-header"
+                aria-expanded="{{ 'true' if loop.first or filtros.ativo else 'false' }}"
+                aria-controls="curso-body-{{ loop.index }}">
+            <span class="grupo-chevron" aria-hidden="true">▾</span>
+            <span class="curso-nome">📁 {{ curso.curso_nome }}</span>
+            <span class="grupo-contagem">
+                {{ contagem(curso.total_aulas, 'aula', 'aulas') }}
+                · {{ contagem(curso.materias|length, 'matéria', 'matérias') }}
+            </span>
+        </button>
+        <div class="curso-body" id="curso-body-{{ loop.index }}"
+             {% if not (loop.first or filtros.ativo) %}hidden{% endif %}>
+            {% for materia in curso.materias %}
+            <div class="materia-grupo">
+                <button type="button" class="grupo-header materia-header"
+                        aria-expanded="{{ 'true' if loop.first or filtros.ativo else 'false' }}"
+                        aria-controls="materia-body-{{ curso.curso_id }}-{{ loop.index }}">
+                    <span class="grupo-chevron" aria-hidden="true">▾</span>
+                    <span class="materia-nome">📖 {{ materia.materia_nome }}</span>
+                    <span class="grupo-contagem">
+                        {{ contagem(materia.total_aulas, 'aula', 'aulas') }}
+                        · {{ contagem(materia.modulos|length, 'módulo', 'módulos') }}
+                    </span>
+                </button>
+                <div class="materia-body" id="materia-body-{{ curso.curso_id }}-{{ loop.index }}"
+                     {% if not (loop.first or filtros.ativo) %}hidden{% endif %}>
+                    {% for modulo in materia.modulos %}
+                    <div class="modulo-grupo{% if modulo.legado %} modulo-legado{% endif %}">
+                        <button type="button" class="grupo-header modulo-header"
+                                aria-expanded="{{ 'true' if loop.first or filtros.ativo else 'false' }}"
+                                aria-controls="modulo-body-{{ curso.curso_id }}-{{ materia.materia_id }}-{{ loop.index }}">
+                            <span class="grupo-chevron" aria-hidden="true">▾</span>
+                            <span class="modulo-icone" aria-hidden="true">🗂️</span>
+                            <span class="modulo-nome">{{ modulo.modulo_nome }}</span>
+                            {% if modulo.legado %}<span class="badge-legado">legado</span>{% endif %}
+                            <span class="grupo-contagem">
+                                {{ contagem(modulo.conteudos|length, 'aula', 'aulas') }}
+                            </span>
+                        </button>
+                        <div class="modulo-body"
+                             id="modulo-body-{{ curso.curso_id }}-{{ materia.materia_id }}-{{ loop.index }}"
+                             {% if not (loop.first or filtros.ativo) %}hidden{% endif %}>
+                            <ul class="conteudo-lista">
+                                {% for c in modulo.conteudos %}
+                                <li class="conteudo-linha" id="conteudo-{{ c.id }}">
+                                    <div class="conteudo-principal">
+                                        <span class="conteudo-icone" aria-hidden="true">
+                                            {{ '📄' if c.arquivo else '🎬' if c.video else '📝' }}
+                                        </span>
+                                        <div class="conteudo-texto">
+                                            <span class="conteudo-titulo">{{ c.titulo or "Sem título" }}</span>
+                                            <span class="conteudo-meta">
+                                                {% if c.arquivo %}<span>Arquivo</span>{% endif %}
+                                                {% if c.video %}<span>Vídeo</span>{% endif %}
+                                                {% if not c.arquivo and not c.video %}<span>Sem arquivo</span>{% endif %}
+                                            </span>
+                                        </div>
+                                    </div>
 
-{% if grupos %}
-<div style="margin-top:16px">
+                                    <div class="conteudo-acoes">
+                                        {% if c.arquivo %}
+                                        <button type="button" class="chip chip-pdf"
+                                                data-preview="pdf"
+                                                data-src="{{ url_for('conteudos.arquivo_conteudo', id=c.id) }}">
+                                            📄 Abrir
+                                        </button>
+                                        {% endif %}
+                                        {% if c.video %}
+                                        <button type="button" class="chip chip-video"
+                                                data-preview="video"
+                                                data-src="{{ c.video }}">
+                                            🎬 Vídeo
+                                        </button>
+                                        {% endif %}
 
-{% for grupo in grupos %}
-<div class="accordion-grupo{% if loop.first %} aberto{% endif %}" id="acc-cont-{{ loop.index }}">
-    <div class="accordion-header" onclick="toggleAcc('acc-cont-{{ loop.index }}')">
-        <h3><span>📂</span> {{ grupo.materia_nome }}{% if grupo.curso_nome %} — {{ grupo.curso_nome }}{% endif %}</h3>
-        <span class="accordion-badge">{{ grupo.conteudos|length }} item{{ 's' if grupo.conteudos|length != 1 else '' }}</span>
-        <span class="accordion-chevron">▼</span>
-    </div>
-    <div class="accordion-body">
-        <div class="accordion-inner">
-        <ul style="padding-left:0;list-style:none;margin:0">
-{% for c in grupo.conteudos %}
+                                        <button type="button" class="btn btn-editar tooltip"
+                                                data-tooltip="Editar"
+                                                data-conteudo='{{ {"id": c.id, "titulo": c.titulo or "", "materia_id": c.materia_id, "modulo_id": c.modulo_id, "modulo_texto": c.modulo or "", "video": c.video or ""}|tojson }}'>
+                                            ✏️
+                                        </button>
 
-<li class="conteudo-item" id="item-{{ c.id }}">
-    <span>{{ c.titulo or "Sem título" }}</span>
-    {% if c.modulo %}<small style="color:#888">{{ c.modulo }}</small>{% endif %}
+                                        <form method="POST"
+                                              action="{{ url_for('conteudos.excluir_conteudo', id=c.id) }}"
+                                              class="form-excluir"
+                                              data-progresso="{{ progresso_por_conteudo.get(c.id, 0) }}"
+                                              data-liberacoes="{{ liberacoes_por_conteudo.get(c.id, 0) }}">
+                                            <button type="submit" class="btn btn-lixeira tooltip"
+                                                    data-tooltip="Excluir">🗑️</button>
+                                        </form>
+                                    </div>
 
-    {% if c.video %}
-    <a href="{{ c.video }}" target="_blank" rel="noopener" class="video-link">
-        🎬 {{ c.video | truncate(50, True, '…') }}
-    </a>
-    {% endif %}
-
-    <div class="conteudo-acoes">
-        {% if c.arquivo %}
-        <button class="preview-toggle" onclick="togglePreview({{ c.id }}, 'pdf', '/aluno/arquivo/{{ c.id }}')">&#128196; PDF</button>
-        {% endif %}
-        {% if c.video %}
-        <button class="preview-toggle" onclick="togglePreview({{ c.id }}, 'video', '{{ c.video }}')">&#127916; Preview</button>
-        {% endif %}
-
-        <button class="btn btn-editar tooltip" data-tooltip="Editar"
-                onclick="abrirModalEditar({{ c.id }}, '{{ c.titulo|e }}', '{{ c.modulo or '' }}', '{{ c.video or '' }}')">&#9999;&#65039;</button>
-
-        <form method="POST" action="/conteudos/excluir/{{ c.id }}" style="display:inline"
-              onsubmit="return confirm('Excluir conteúdo?')">
-            <button class="btn btn-lixeira" style="padding:2px 6px;font-size:13px">&#128465;&#65039;</button>
-        </form>
-    </div>
-
-    <div class="preview-box" id="preview-{{ c.id }}"></div>
-</li>
-{% endfor %}
-        </ul></div></div></div>
-{% endfor %}
+                                    <div class="preview-box" id="preview-{{ c.id }}"></div>
+                                </li>
+                                {% endfor %}
+                            </ul>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+    {% endfor %}
 </div>
 {% else %}
-<p class="empty-state">Nenhum conteúdo cadastrado ainda.</p>
+<div class="card">
+    <p class="empty-state">
+        {% if filtros.ativo %}
+            Nenhuma aula encontrada com esses filtros.
+        {% else %}
+            Nenhum conteúdo cadastrado ainda.
+        {% endif %}
+    </p>
+    {% if filtros.ativo %}
+    <div class="vazio-acoes">
+        <a href="{{ url_for('conteudos.conteudos') }}" class="btn btn-cinza">Limpar filtros</a>
+    </div>
+    {% endif %}
+</div>
 {% endif %}
 
-{# ── Modal de edição ── #}
-<div id="modalEditar" class="modal-overlay" style="display:none">
-    <div class="modal">
-        <h3>&#9999;&#65039; Editar Conteúdo</h3>
-        <form method="POST" id="formEditar" enctype="multipart/form-data">
-            <input type="hidden" name="_method" value="POST">
-            <div class="campo">
-                <label>Título</label>
-                <input type="text" name="titulo" id="editTitulo" required>
+{# ── Modal único de criação/edição ── #}
+<div id="modal-conteudo" class="modal-overlay" role="dialog" aria-modal="true"
+     aria-labelledby="modal-conteudo-titulo" aria-hidden="true"
+     data-criar-url="{{ url_for('conteudos.criar_conteudo') }}"
+     data-editar-base="{{ url_for('conteudos.editar_conteudo', id=0).rsplit('/', 1)[0] }}/">
+    <div class="modal modal-conteudo">
+        <div class="modal-cabecalho">
+            <h3 id="modal-conteudo-titulo">Novo conteúdo</h3>
+            <button type="button" class="modal-fechar" id="btn-fechar-modal"
+                    aria-label="Fechar">×</button>
+        </div>
+
+        <form method="POST" id="form-conteudo" enctype="multipart/form-data">
+            <div class="grid-2">
+                <div class="campo">
+                    <label for="form-curso">Curso</label>
+                    <select id="form-curso" name="curso_id">
+                        <option value="">Selecione</option>
+                        {% for curso in cursos %}
+                        <option value="{{ curso.id }}">{{ curso.nome }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="campo">
+                    <label for="form-materia">Matéria <span class="obrigatorio">*</span></label>
+                    <select id="form-materia" name="materia_id" required>
+                        <option value="">Selecione a matéria</option>
+                    </select>
+                </div>
             </div>
-            <div class="campo">
-                <label>Módulo</label>
-                <input type="text" name="modulo" id="editModulo" placeholder="Ex: Módulo 1">
+
+            <div class="grid-2">
+                <div class="campo">
+                    <label for="form-modulo">Módulo</label>
+                    <select id="form-modulo" name="modulo_id">
+                        <option value="">Sem módulo</option>
+                    </select>
+                </div>
+                <div class="campo" id="campo-novo-modulo" hidden>
+                    <label for="form-novo-modulo">Nome do novo módulo</label>
+                    <input type="text" id="form-novo-modulo" name="novo_modulo"
+                           maxlength="120" placeholder="Ex.: Módulo 3">
+                </div>
             </div>
+
             <div class="campo">
-                <label>Substituir PDF <small style="color:#888">(deixe vazio para manter o atual)</small></label>
-                <input type="file" name="arquivo">
+                <label for="form-titulo">Título <span class="obrigatorio">*</span></label>
+                <input type="text" id="form-titulo" name="titulo" maxlength="200"
+                       required placeholder="Ex.: Aula 01 — Introdução">
             </div>
-            <div class="campo">
-                <label>Link do Vídeo</label>
-                <input type="text" name="video" id="editVideo" placeholder="YouTube, Vimeo ou URL direta">
+
+            <div class="grid-2">
+                <div class="campo">
+                    <label for="form-arquivo">Arquivo</label>
+                    <input type="file" id="form-arquivo" name="arquivo"
+                           accept=".pdf,.png,.jpg,.jpeg,.docx,.mp4">
+                    <small class="campo-ajuda" id="ajuda-arquivo">
+                        Opcional. PDF, DOCX, imagem ou vídeo.
+                    </small>
+                </div>
+                <div class="campo">
+                    <label for="form-video">Link do vídeo</label>
+                    <input type="text" id="form-video" name="video" maxlength="300"
+                           placeholder="YouTube, Vimeo ou URL direta">
+                </div>
             </div>
+
             <div class="acoes-form">
-                <button type="submit" class="btn btn-azul">&#128190; Salvar</button>
-                <button type="button" class="btn btn-cinza" onclick="fecharModalEditar()">Cancelar</button>
+                <button type="submit" class="btn btn-azul">💾 Salvar</button>
+                <button type="button" class="btn btn-cinza" id="btn-cancelar-modal">Cancelar</button>
             </div>
         </form>
     </div>
 </div>
-
 {% endblock %}
 
 {% block scripts %}
 <script>
-// ── Accordion ──
-function toggleAcc(id) {
-    const el = document.getElementById(id);
-    if (el) el.classList.toggle('aberto');
-}
+    const MATERIAS = {{ materias_json | tojson }};
+    const MODULOS = {{ modulos_json | tojson }};
+</script>
+<script>
+(function () {
+    'use strict';
 
-// ── Filtro de matérias por curso ──
-const materias = {{ materias_json | tojson }};
-document.getElementById('curso_id').addEventListener('change', function(){
-    const cursoId = parseInt(this.value);
-    const sel = document.getElementById('materia_id');
-    sel.innerHTML = '<option value="">Selecione</option>';
-    materias.filter(m => parseInt(m.curso_id) === cursoId).forEach(m => {
+    const modal = document.getElementById('modal-conteudo');
+    const form = document.getElementById('form-conteudo');
+    const formTitulo = document.getElementById('modal-conteudo-titulo');
+    const selCurso = document.getElementById('form-curso');
+    const selMateria = document.getElementById('form-materia');
+    const selModulo = document.getElementById('form-modulo');
+    const campoNovoModulo = document.getElementById('campo-novo-modulo');
+    const inputNovoModulo = document.getElementById('form-novo-modulo');
+    const inputTitulo = document.getElementById('form-titulo');
+    const inputVideo = document.getElementById('form-video');
+    const inputArquivo = document.getElementById('form-arquivo');
+    const ajudaArquivo = document.getElementById('ajuda-arquivo');
+    const btnNovo = document.getElementById('btn-novo-conteudo');
+    const btnFechar = document.getElementById('btn-fechar-modal');
+    const btnCancelar = document.getElementById('btn-cancelar-modal');
+
+    const urlCriar = modal.dataset.criarUrl;
+    const urlEditarBase = modal.dataset.editarBase;
+
+    // ── Helpers de selects ────────────────────────────────────────────
+    function criarOption(valor, texto, selecionado) {
         const opt = document.createElement('option');
-        opt.value = m.id;
-        opt.textContent = m.nome;
-        sel.appendChild(opt);
+        opt.value = valor;
+        opt.textContent = texto;
+        if (selecionado !== undefined && String(selecionado) === String(valor)) {
+            opt.selected = true;
+        }
+        return opt;
+    }
+
+    function preencherMaterias(select, cursoId, valorAtual, placeholder) {
+        select.innerHTML = '';
+        select.appendChild(criarOption('', placeholder || 'Selecione a matéria'));
+        MATERIAS
+            .filter(function (materia) {
+                return !cursoId || String(materia.curso_id) === String(cursoId);
+            })
+            .forEach(function (materia) {
+                const texto = cursoId
+                    ? materia.nome
+                    : materia.nome + (materia.curso_nome ? ' — ' + materia.curso_nome : '');
+                select.appendChild(criarOption(materia.id, texto, valorAtual));
+            });
+        if (!Array.from(select.options).some(function (opt) { return opt.selected; })) {
+            select.value = '';
+        }
+    }
+
+    function preencherModulos(select, materiaId, valorAtual, incluirNovo, placeholder) {
+        select.innerHTML = '';
+        select.appendChild(criarOption('', placeholder || 'Sem módulo'));
+        MODULOS
+            .filter(function (modulo) {
+                return !materiaId || String(modulo.materia_id) === String(materiaId);
+            })
+            .forEach(function (modulo) {
+                const texto = materiaId
+                    ? modulo.nome
+                    : modulo.nome + (modulo.materia_nome ? ' — ' + modulo.materia_nome : '');
+                select.appendChild(criarOption(modulo.id, texto, valorAtual));
+            });
+        if (incluirNovo) {
+            select.appendChild(criarOption('__novo__', '＋ Novo módulo…', valorAtual));
+        }
+        if (!Array.from(select.options).some(function (opt) { return opt.selected; })) {
+            select.value = '';
+        }
+    }
+
+    function atualizarCampoNovoModulo() {
+        const novo = selModulo.value === '__novo__';
+        campoNovoModulo.hidden = !novo;
+        inputNovoModulo.required = novo;
+        if (novo) {
+            inputNovoModulo.focus();
+        } else {
+            inputNovoModulo.value = '';
+        }
+    }
+
+    // ── Modal ────────────────────────────────────────────────────────
+    function abrirModal() {
+        modal.classList.add('aberto');
+        modal.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('modal-aberto');
+    }
+
+    function fecharModal() {
+        modal.classList.remove('aberto');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('modal-aberto');
+    }
+
+    function abrirNovo() {
+        form.reset();
+        form.action = urlCriar;
+        formTitulo.textContent = 'Novo conteúdo';
+        ajudaArquivo.textContent = 'Opcional. PDF, DOCX, imagem ou vídeo.';
+
+        const cursoFiltro = btnNovo.dataset.cursoId || '';
+        const materiaFiltro = btnNovo.dataset.materiaId || '';
+        selCurso.value = cursoFiltro;
+        preencherMaterias(selMateria, cursoFiltro, materiaFiltro, 'Selecione a matéria');
+        preencherModulos(selModulo, selMateria.value, '', true, 'Sem módulo');
+        atualizarCampoNovoModulo();
+        abrirModal();
+        inputTitulo.focus();
+    }
+
+    function abrirEditar(dados) {
+        form.reset();
+        form.action = urlEditarBase + dados.id;
+        formTitulo.textContent = 'Editar conteúdo';
+        ajudaArquivo.textContent = 'Deixe vazio para manter o arquivo atual.';
+
+        const materia = MATERIAS.find(function (item) {
+            return String(item.id) === String(dados.materia_id);
+        });
+        const cursoId = materia ? (materia.curso_id || '') : '';
+
+        selCurso.value = cursoId;
+        preencherMaterias(selMateria, cursoId, dados.materia_id, 'Selecione a matéria');
+        preencherModulos(selModulo, dados.materia_id, dados.modulo_id || '', true, 'Sem módulo');
+
+        if (!dados.modulo_id && dados.modulo_texto) {
+            selModulo.value = '__novo__';
+            inputNovoModulo.value = dados.modulo_texto;
+        }
+        atualizarCampoNovoModulo();
+
+        inputTitulo.value = dados.titulo || '';
+        inputVideo.value = dados.video || '';
+        abrirModal();
+        inputTitulo.focus();
+    }
+
+    // ── Cascata do modal ─────────────────────────────────────────────
+    selCurso.addEventListener('change', function () {
+        preencherMaterias(selMateria, selCurso.value, '', 'Selecione a matéria');
+        preencherModulos(selModulo, '', '', true, 'Sem módulo');
+        atualizarCampoNovoModulo();
     });
-});
 
-// ── Preview inline de vídeo/PDF ──
-function embedUrl(src) {
-    if (src.includes('youtu.be/')) {
-        const id = src.split('youtu.be/')[1].split('?')[0];
-        return `https://www.youtube.com/embed/${id}`;
+    selMateria.addEventListener('change', function () {
+        preencherModulos(selModulo, selMateria.value, '', true, 'Sem módulo');
+        atualizarCampoNovoModulo();
+    });
+
+    selModulo.addEventListener('change', atualizarCampoNovoModulo);
+
+    btnNovo.addEventListener('click', abrirNovo);
+    btnFechar.addEventListener('click', fecharModal);
+    btnCancelar.addEventListener('click', fecharModal);
+
+    modal.addEventListener('click', function (evento) {
+        if (evento.target === modal) fecharModal();
+    });
+
+    document.addEventListener('keydown', function (evento) {
+        if (evento.key === 'Escape' && modal.classList.contains('aberto')) {
+            fecharModal();
+        }
+    });
+
+    // ── Cascata dos filtros ──────────────────────────────────────────
+    const filtroCurso = document.getElementById('filtro-curso');
+    const filtroMateria = document.getElementById('filtro-materia');
+    const filtroModulo = document.getElementById('filtro-modulo');
+
+    function sincronizarFiltrosIniciais() {
+        const cursoId = filtroCurso.value;
+        const materiaAtual = filtroMateria.value;
+        const moduloAtual = filtroModulo.value;
+        preencherMaterias(filtroMateria, cursoId, materiaAtual, 'Todas as matérias');
+        preencherModulos(filtroModulo, filtroMateria.value, moduloAtual, false, 'Todos os módulos');
     }
-    if (src.includes('youtube.com/watch')) {
+
+    filtroCurso.addEventListener('change', function () {
+        preencherMaterias(filtroMateria, filtroCurso.value, '', 'Todas as matérias');
+        preencherModulos(filtroModulo, '', '', false, 'Todos os módulos');
+    });
+
+    filtroMateria.addEventListener('change', function () {
+        preencherModulos(filtroModulo, filtroMateria.value, '', false, 'Todos os módulos');
+    });
+
+    sincronizarFiltrosIniciais();
+
+    // ── Accordions ───────────────────────────────────────────────────
+    document.querySelectorAll('.grupo-header').forEach(function (botao) {
+        botao.addEventListener('click', function () {
+            const corpo = document.getElementById(botao.getAttribute('aria-controls'));
+            if (!corpo) return;
+            const aberto = botao.getAttribute('aria-expanded') === 'true';
+            botao.setAttribute('aria-expanded', String(!aberto));
+            corpo.hidden = aberto;
+        });
+    });
+
+    // ── Preview inline (PDF/vídeo) ───────────────────────────────────
+    function urlSegura(src) {
         try {
-            const id = new URL(src).searchParams.get('v');
-            return id ? `https://www.youtube.com/embed/${id}` : src;
-        } catch { return src; }
+            const url = new URL(src, window.location.origin);
+            return (url.protocol === 'http:' || url.protocol === 'https:')
+                ? url.href
+                : null;
+        } catch (erro) {
+            return null;
+        }
     }
-    if (src.includes('vimeo.com/')) {
-        const id = src.split('vimeo.com/')[1].split('?')[0];
-        return `https://player.vimeo.com/video/${id}`;
-    }
-    return src;
-}
 
-function togglePreview(id, tipo, src) {
-    const box = document.getElementById(`preview-${id}`);
-    if (box.classList.contains('aberto')) {
-        box.classList.remove('aberto');
-        box.innerHTML = '';
-        return;
+    function embedUrl(src) {
+        if (src.includes('youtu.be/')) {
+            const id = src.split('youtu.be/')[1].split(/[?#]/)[0];
+            return 'https://www.youtube.com/embed/' + id;
+        }
+        if (src.includes('youtube.com/watch')) {
+            try {
+                const id = new URL(src).searchParams.get('v');
+                return id ? 'https://www.youtube.com/embed/' + id : src;
+            } catch (erro) {
+                return src;
+            }
+        }
+        if (src.includes('vimeo.com/')) {
+            const id = src.split('vimeo.com/')[1].split(/[?#]/)[0];
+            return 'https://player.vimeo.com/video/' + id;
+        }
+        return src;
     }
-    // garante que o accordion pai esteja aberto
-    const li = document.getElementById(`item-${id}`);
-    if (li) {
-        const acc = li.closest('.accordion-grupo');
-        if (acc && !acc.classList.contains('aberto')) acc.classList.add('aberto');
+
+    function fecharPreviews() {
+        document.querySelectorAll('.preview-box.aberto').forEach(function (box) {
+            box.classList.remove('aberto');
+            box.replaceChildren();
+        });
     }
-    box.classList.add('aberto');
-    if (tipo === 'pdf') {
-        box.innerHTML = `<iframe src="${src}"></iframe>`;
-    } else if (/\.(mp4|webm|ogg)$/i.test(src)) {
-        box.innerHTML = `<video controls><source src="${src}">Seu navegador não suporta vídeo.</video>`;
-    } else {
-        const url = embedUrl(src);
-        box.innerHTML = `<iframe src="${url}" allowfullscreen
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture">
-        </iframe>`;
+
+    function togglePreview(botao) {
+        const linha = botao.closest('.conteudo-linha');
+        const box = linha ? linha.querySelector('.preview-box') : null;
+        if (!box) return;
+
+        if (box.classList.contains('aberto')) {
+            box.classList.remove('aberto');
+            box.replaceChildren();
+            return;
+        }
+
+        fecharPreviews();
+
+        const tipo = botao.dataset.preview;
+        const src = botao.dataset.src || '';
+        const destino = tipo === 'video' ? embedUrl(src) : src;
+        const url = urlSegura(destino);
+        if (!url) {
+            box.textContent = 'Não foi possível abrir este arquivo.';
+            box.classList.add('aberto');
+            return;
+        }
+
+        if (tipo === 'pdf') {
+            const iframe = document.createElement('iframe');
+            iframe.src = url;
+            iframe.title = 'Prévia do arquivo';
+            box.appendChild(iframe);
+        } else if (/\.(mp4|webm|ogg)([?#]|$)/i.test(src)) {
+            const video = document.createElement('video');
+            video.controls = true;
+            const source = document.createElement('source');
+            source.src = url;
+            video.appendChild(source);
+            box.appendChild(video);
+        } else {
+            const iframe = document.createElement('iframe');
+            iframe.src = url;
+            iframe.allowFullscreen = true;
+            iframe.setAttribute(
+                'allow',
+                'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture'
+            );
+            iframe.title = 'Prévia do vídeo';
+            box.appendChild(iframe);
+        }
+        box.classList.add('aberto');
     }
-}
 
-// ── Modal de edição ──
-function abrirModalEditar(id, titulo, modulo, video) {
-    document.getElementById('editTitulo').value = titulo;
-    document.getElementById('editModulo').value = modulo;
-    document.getElementById('editVideo').value  = video;
-    document.getElementById('formEditar').action = `/conteudos/editar/${id}`;
-    document.getElementById('modalEditar').style.display = 'flex';
-}
+    document.addEventListener('click', function (evento) {
+        const preview = evento.target.closest('[data-preview]');
+        if (preview) {
+            togglePreview(preview);
+            return;
+        }
 
-function fecharModalEditar() {
-    document.getElementById('modalEditar').style.display = 'none';
-}
+        const editar = evento.target.closest('[data-conteudo]');
+        if (editar) {
+            try {
+                abrirEditar(JSON.parse(editar.dataset.conteudo));
+            } catch (erro) {
+                console.error('Não foi possível abrir o conteúdo.', erro);
+            }
+        }
+    });
 
-document.getElementById('modalEditar').addEventListener('click', function(e){
-    if (e.target === this) fecharModalEditar();
-});
+    // ── Confirmação de exclusão com impacto ──────────────────────────
+    document.addEventListener('submit', function (evento) {
+        const formExcluir = evento.target.closest('form.form-excluir');
+        if (!formExcluir) return;
+
+        const progresso = Number(formExcluir.dataset.progresso || 0);
+        const liberacoes = Number(formExcluir.dataset.liberacoes || 0);
+        let mensagem = 'Excluir esta aula?';
+        if (progresso || liberacoes) {
+            const partes = [];
+            if (progresso) partes.push(progresso + ' aluno(s) com progresso');
+            if (liberacoes) partes.push(liberacoes + ' liberação(ões)');
+            mensagem += '\n\nTambém serão removidos: ' + partes.join(' e ') + '.';
+        }
+        if (!window.confirm(mensagem)) {
+            evento.preventDefault();
+        }
+    });
+})();
 </script>
 {% endblock %}
